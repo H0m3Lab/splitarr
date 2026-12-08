@@ -1,0 +1,20 @@
+{
+  "name": "Splitarr",
+  "slug": "splitarr",
+  "tagline": "Paste a YouTube link, get the voice and the instrumental as two files in your synced folder.",
+  "description": "A small self-hosted web app that downloads a song, splits vocals from the instrumental with a BS-RoFormer model on a GPU worker PC, and saves both tracks into a folder your sync app (OneDrive, Nextcloud, MyDrive...) already watches. The server runs in Docker; the worker is a Windows PC with an NVIDIA GPU that only makes outgoing connections.",
+  "status": "early",
+  "features": [
+    "Paste a YouTube link or upload a song",
+    "Voice + Instrumental as MP3, WAV or FLAC",
+    "GPU worker PC with automatic CPU fallback when the GPU is busy",
+    "Songs wait in line while the worker PC is off",
+    "History page with re-run"
+  ],
+  "stack": ["Python", "FastAPI", "yt-dlp", "audio-separator", "Docker", "Windows"],
+  "repository": "https://github.com/H0m3Lab/splitarr",
+  "documentation": "https://github.com/H0m3Lab/splitarr#readme",
+  "changelog": "https://github.com/H0m3Lab/splitarr/blob/main/CHANGELOG.md",
+  "license": "MIT",
+  "screenshots": []
+}

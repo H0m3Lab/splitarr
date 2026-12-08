@@ -1,0 +1,100 @@
+# Splitarr
+
+Paste a YouTube link (or upload a song) and get **Voice** and **Instrumental** as two files, saved into a
+folder your sync app already watches (OneDrive, Nextcloud, Syncthing...), so they show up on your other PCs
+by themselves.
+
+Two parts:
+
+- **Server** (`app/`, Docker, always on): the web page, the queue, the download (yt-dlp + deno) and the
+  decode to WAV.
+- **GPU worker** (`worker/`, a Windows PC with an NVIDIA GPU): asks the server for songs, splits them with
+  [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer,
+  `model_bs_roformer_ep_317_sdr_12.9755.ckpt`), converts to MP3/WAV/FLAC, puts the two files into
+  `SPLITARR_SAVE_DIR` and reports the saved paths. It only makes outgoing connections.
+
+The main page shows the songs in progress; when one finishes it tells you where it was saved. The History
+page lists every song with its link, result and time taken, with **Run again** and **Remove**.
+
+When the worker PC is off, songs wait ("Waiting for <PC>") and finish when it is back. If the GPU is busy
+(less than `SPLITARR_GPU_MIN_FREE_MB` free), the worker waits `SPLITARR_GPU_WAIT_SECONDS`, then splits that
+song on the CPU. The server keeps no audio, only the history (`SPLITARR_KEEP_DAYS`).
+
+Only download what you have the right to. Respect YouTube's terms and the artists' rights.
+
+## Install
+
+### Server (Docker)
+
+```sh
+cp docker-compose.example.yml docker-compose.yml   # set SPLITARR_ALLOWED_HOSTS + the data path
+cp .env.example .env                               # SPLITARR_WORKER_TOKEN=$(openssl rand -hex 32)
+docker compose up -d --build
+```
+
+Put it behind your reverse proxy with HTTPS (the worker refuses plain `http://`), and open the page under a
+name listed in `SPLITARR_ALLOWED_HOSTS`.
+
+### GPU worker (Windows, as admin)
+
+1. `deploy\setup-env.ps1`: venv in `C:\Splitarr`, CUDA torch, audio-separator, ffmpeg, deno.
+2. Copy `worker\` to `C:\Splitarr\worker`, and `deploy\serve-worker.cmd` + `deploy\restart.ps1` to `C:\Splitarr\`.
+3. Copy `deploy\worker.env.example` to `C:\Splitarr\worker.env`: server URL, the same token, and optionally
+   `SPLITARR_SAVE_DIR` (default `C:\MyDrive\Songs`).
+4. `deploy\install-task.ps1 [-User <account>]`: boot task "Splitarr Worker", and locks `worker.env` to that
+   account, SYSTEM and Administrators.
+
+Update the worker: copy the new files, then run `C:\Splitarr\restart.ps1` (it stops only Splitarr's own
+Python processes). The model downloads itself on the first song.
+
+## Settings
+
+| Server | Default | Worker | Default |
+|---|---|---|---|
+| SPLITARR_WORKER_TOKEN | (required) | SPLITARR_URL | (required, https) |
+| SPLITARR_ALLOWED_HOSTS | (none: only IPs + localhost) | SPLITARR_WORKER_TOKEN | (required) |
+| SPLITARR_ALLOWED_SITES | youtube.com,youtu.be | SPLITARR_SAVE_DIR | C:\MyDrive\Songs |
+| SPLITARR_WORKER_NAME | the GPU PC | SPLITARR_MODEL | BS-RoFormer ep317 |
+| SPLITARR_MAX_MINUTES | 30 | SPLITARR_GPU_MIN_FREE_MB | 4000 |
+| SPLITARR_MAX_UPLOAD_MB | 300 | SPLITARR_GPU_WAIT_SECONDS | 180 |
+| SPLITARR_MAX_ACTIVE | 25 | SPLITARR_SPLIT_TIMEOUT | 10800 |
+| SPLITARR_FFMPEG_TIMEOUT | 900 | | |
+| SPLITARR_LEASE_SECONDS | 2700 | | |
+| SPLITARR_KEEP_DAYS | 365 | | |
+
+## Security model
+
+There is no login: run it on a network you trust, behind your reverse proxy.
+
+- The page answers only under an IP address, `localhost` or a name in `SPLITARR_ALLOWED_HOSTS`
+  (anything else gets "Unknown host name", which stops DNS rebinding).
+- Every change (add, upload, run again, remove) needs the `X-Splitarr: 1` header, which the page sends and
+  a foreign web page can't (CSRF).
+- Links are accepted only for `SPLITARR_ALLOWED_SITES`, and only yt-dlp's YouTube extractors run, so the
+  server never fetches other addresses (SSRF).
+- The worker API (`/api/worker/*`) needs `SPLITARR_WORKER_TOKEN`; the worker talks HTTPS only, never follows
+  redirects, and its child processes never see the token.
+
+Audit reports are in `docs/`. Tests: `python tests/test_security.py` and `python tests/test_worker.py`.
+
+## Troubleshooting
+
+- **"Unknown host name"**: add the name you open the page under to `SPLITARR_ALLOWED_HOSTS`.
+- **"Only YouTube links can be split"**: the link's site is not in `SPLITARR_ALLOWED_SITES`.
+- **YouTube downloads fail**: rebuild the server image so it gets the newest yt-dlp:
+  `docker compose build --pull && docker compose up -d`.
+- **Songs stay "Waiting for <PC>"**: the worker PC is off or asleep; otherwise read `C:\Splitarr\worker.log`.
+- **A song failed**: the History page shows the error; the details are in
+  `C:\Splitarr\work\<id>\separate.log` on the worker (kept only for failed songs).
+- **Worker exits at once**: `SPLITARR_URL` must start with `https://` and the token must be set.
+
+## Releases and contributing
+
+Versions follow [Semantic Versioning](https://semver.org/); see [CHANGELOG.md](CHANGELOG.md) and the GitHub
+releases. Contributions follow the H0m3Lab
+[contributing guide](https://github.com/H0m3Lab/.github/blob/main/CONTRIBUTING.md); report security issues
+privately through GitHub's "Report a vulnerability".
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,17 @@
+# Splitarr on the main server. Secrets in .env (SPLITARR_WORKER_TOKEN), never in git.
+services:
+  splitarr:
+    build: .
+    image: splitarr:0.3.0
+    container_name: splitarr
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      SPLITARR_WORKER_NAME: GPU PC
+      SPLITARR_ALLOWED_HOSTS: split.example.org   # names you open the page under (IPs + localhost always work)
+    volumes:
+      - ./data:/data
+    networks: [apps]
+networks:
+  apps:
+    external: true

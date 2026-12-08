@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splitarr · History</title>
+<link rel="stylesheet" href="style.css">
+<style>main{max-width:1100px}</style>
+</head>
+<body>
+<main>
+  <div class="nav"><a href="./">← Back</a></div>
+  <h1>History</h1>
+  <p class="sub">Every song Splitarr has split. Run one again, or remove it from this list. The files in MyDrive stay put.</p>
+  <p id="msg"></p>
+  <div class="card" style="overflow-x:auto">
+    <table>
+      <thead><tr><th>When</th><th>Song</th><th>Link</th><th>Result</th><th>Took</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </div>
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const mins = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s/60)} min ${Math.round(s%60)} s`;
+const when = t => new Date(t * 1000).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
+const BS = String.fromCharCode(92);
+const mdPath = p => ["MyDrive", ...p.split("/")].join(" " + BS + " ");
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Splitarr": "1"}});
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+
+function result(j) {
+  if (j.status === "failed") return `<span class="stage failed">Failed: ${esc(j.error)}</span>`;
+  if (j.status !== "done") return `<span class="meta">${esc(j.stage)}</span>`;
+  const saved = Object.values(j.saved || {});
+  return saved.length ? saved.map(p => `<div class="saved">${esc(mdPath(p))}</div>`).join("") : `<span class="meta">${esc(j.stage)}</span>`;
+}
+
+let lastKey = "";
+async function load() {
+  try {
+    const list = await api("api/jobs");
+    const key = JSON.stringify(list.map(j => [j.id, j.status, j.stage]));
+    if (key === lastKey) return; lastKey = key;
+    $("#rows").innerHTML = list.length ? list.map(j => {
+      const link = j.kind === "url" ? `<a href="${esc(j.source)}" target="_blank" rel="noopener noreferrer">${esc(j.source.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40))}</a>` : `<span class="meta">uploaded: ${esc(j.source)}</span>`;
+      const took = j.finished && j.started ? mins(j.finished - j.started) + (j.device ? ` · ${esc(j.device.toUpperCase())}` : "") : "";
+      const busy = ["queued","prep","ready","splitting"].includes(j.status);
+      const acts = busy ? "" : `<div class="acts">
+          ${j.kind === "url" ? `<button class="del" data-rerun="${j.id}">Run again</button>` : ""}
+          <button class="del" data-del="${j.id}">Remove</button></div>`;
+      return `<tr><td>${when(j.created)}</td><td>${esc(j.title)}<div class="meta">${j.format.toUpperCase()}</div></td>
+        <td>${link}</td><td>${result(j)}</td><td>${took}</td><td>${acts}</td></tr>`;
+    }).join("") : '<tr><td colspan="6" class="empty">No songs yet.</td></tr>';
+  } catch (e) { $("#msg").textContent = "Cannot reach Splitarr: " + e.message; }
+}
+
+$("#rows").onclick = async e => {
+  const d = e.target.dataset || {};
+  try {
+    if (d.rerun) { await api(`api/jobs/${d.rerun}/rerun`, {method:"POST"}); location.href = "./"; }
+    if (d.del) { await api(`api/jobs/${d.del}`, {method:"DELETE"}); lastKey = ""; load(); }
+  } catch (err) { $("#msg").textContent = err.message; }
+};
+
+api("api/status").then(s => $("#foot").textContent = `Splitarr ${s.version}`).catch(() => {});
+load(); setInterval(load, 5000);
+</script>
+</body>
+</html>

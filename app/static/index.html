@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splitarr</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div class="nav"><a href="history.html">History</a></div>
+  <h1>Splitarr</h1>
+  <p class="sub">Paste a YouTube link. The voice and the instrumental land in your MyDrive.</p>
+
+  <div class="status"><span><span class="dot" id="wdot"></span><span id="wtxt">GPU PC</span></span>
+    <span>Tracks are saved to MyDrive \ Songs</span></div>
+
+  <div class="card">
+    <form id="f">
+      <input type="url" id="url" placeholder="https://www.youtube.com/watch?v=…" required autocomplete="off">
+      <select id="fmt" title="File type">
+        <option value="mp3">MP3</option><option value="wav">WAV</option><option value="flac">FLAC</option>
+      </select>
+      <button class="primary" id="go">Split</button>
+    </form>
+    <div class="or">Or <label for="file">upload a song from this device</label><input type="file" id="file" accept="audio/*,video/mp4,video/webm" hidden></div>
+    <p id="msg"></p>
+  </div>
+
+  <div id="notes"></div>
+  <div id="jobs"></div>
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ACTIVE = ["queued","prep","ready","splitting"];
+const mdPath = p => "MyDrive \\ " + p.replaceAll("/", " \\ ");
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Splitarr": "1"}});
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+
+function render(list) {
+  if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link above.</div>'; return; }
+  $("#jobs").innerHTML = list.map(j => `<div class="card job">
+      <div class="row">
+        <div><h3>${esc(j.title)}</h3><div class="meta">${j.format.toUpperCase()}${j.device ? " · " + esc(j.device.toUpperCase()) : ""}</div></div>
+        ${["queued","ready"].includes(j.status) ? `<button class="del" data-id="${j.id}">Cancel</button>` : ""}
+      </div>
+      <div class="stage">${esc(j.stage)}</div>
+      <div class="bar"><i></i></div>
+    </div>`).join("");
+}
+
+// Songs seen running in this tab: when one finishes, say where it went (or that it failed) and drop it.
+const watching = new Set();
+function note(text, cls) {
+  const d = document.createElement("div"); d.className = "note " + cls; d.innerHTML = text;
+  $("#notes").prepend(d); setTimeout(() => d.remove(), 30000);
+}
+
+let lastKey = "";
+async function refresh() {
+  try {
+    const all = await api("api/jobs");
+    const active = all.filter(j => ACTIVE.includes(j.status));
+    for (const j of all) {
+      if (!watching.has(j.id) || ACTIVE.includes(j.status)) continue;
+      watching.delete(j.id);
+      if (j.status === "done") note(`Saved: ${Object.values(j.saved || {}).map(p => esc(mdPath(p))).join("<br>") || esc(j.title)}`, "ok");
+      else if (j.status === "failed") note(`Failed: ${esc(j.title)}: ${esc(j.error)} · <a href="history.html">History</a>`, "bad");
+    }
+    active.forEach(j => watching.add(j.id));
+    const key = JSON.stringify(active.map(j => [j.id, j.status, j.stage, j.title, j.device]));
+    if (key !== lastKey) { lastKey = key; render(active); }
+  } catch (e) { $("#msg").textContent = "Cannot reach Splitarr: " + e.message; }
+}
+
+$("#f").onsubmit = async e => {
+  e.preventDefault(); $("#msg").textContent = ""; $("#go").disabled = true;
+  try { const j = await api("api/jobs", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url:$("#url").value, format:$("#fmt").value})}); watching.add(j.id); $("#url").value = ""; refresh(); }
+  catch (err) { $("#msg").textContent = err.message; }
+  finally { $("#go").disabled = false; }
+};
+
+$("#file").onchange = async () => {
+  const f = $("#file").files[0]; if (!f) return;
+  $("#msg").textContent = "Uploading…";
+  const fd = new FormData(); fd.append("file", f); fd.append("format", $("#fmt").value);
+  try { const j = await api("api/upload", {method:"POST", body:fd}); watching.add(j.id); $("#msg").textContent = ""; refresh(); }
+  catch (err) { $("#msg").textContent = err.message; }
+  $("#file").value = "";
+};
+
+$("#jobs").onclick = async e => {
+  const id = e.target.dataset?.id; if (!id) return;
+  try { watching.delete(id); await api(`api/jobs/${id}`, {method:"DELETE"}); refresh(); } catch (err) { $("#msg").textContent = err.message; }
+};
+
+async function status() {
+  try {
+    const s = await api("api/status");
+    $("#foot").textContent = `Splitarr ${s.version}`;
+    $("#wdot").className = "dot" + (s.worker.online ? " on" : "");
+    $("#wtxt").textContent = `${s.worker.name}: ${s.worker.online ? "ready" : "offline (songs wait until it is on)"}`;
+  } catch (e) {}
+}
+status(); setInterval(status, 10000);
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>
