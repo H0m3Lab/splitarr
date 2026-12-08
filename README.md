@@ -37,12 +37,17 @@ name listed in `SPLITARR_ALLOWED_HOSTS`.
 
 ### GPU worker (Windows, as admin)
 
-1. `deploy\setup-env.ps1`: venv in `C:\Splitarr`, CUDA torch, audio-separator, ffmpeg, deno.
+1. `deploy\setup-env.ps1`: locks `C:\Splitarr` (only Administrators + SYSTEM may change it, see
+   `deploy\lock-folder.ps1`), then venv, CUDA torch, audio-separator, ffmpeg, deno. Keep `lock-folder.ps1` next to it.
 2. Copy `worker\` to `C:\Splitarr\worker`, and `deploy\serve-worker.cmd` + `deploy\restart.ps1` to `C:\Splitarr\`.
 3. Copy `deploy\worker.env.example` to `C:\Splitarr\worker.env`: server URL, the same token, and optionally
    `SPLITARR_SAVE_DIR` (default `C:\MyDrive\Songs`).
 4. `deploy\install-task.ps1 [-User <account>]`: boot task "Splitarr Worker", and locks `worker.env` to that
-   account, SYSTEM and Administrators.
+   account, SYSTEM and Administrators. The account may write only to `work\`, `models\` and `worker.log`.
+
+Already installed before 0.3.1? Run `powershell -ExecutionPolicy Bypass -File deploy\lock-folder.ps1 -Account <PC>\<user>`
+once as admin. On a PC that other people (or services) use, also delete `C:\Splitarr\venv` and `tools` and run
+`setup-env.ps1` again: until now anyone signed in could change them.
 
 Update the worker: copy the new files, then run `C:\Splitarr\restart.ps1` (it stops only Splitarr's own
 Python processes). The model downloads itself on the first song.

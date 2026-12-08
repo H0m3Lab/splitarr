@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
+### Security
+- The worker folder `C:\Splitarr` inherited the rights of `C:\`, so any signed-in account, and service accounts such as
+  other apps' workers, could change `python.exe`, `ffmpeg.exe` or `serve-worker.cmd`, which then ran as the worker
+  account (and during the elevated setup). New `deploy/lock-folder.ps1`, called by `setup-env.ps1` and
+  `install-task.ps1`: a fresh rule list (Administrators + SYSTEM full, Users read/run), planted entries inside reset,
+  and the worker account may write only to `work\`, `models\` and `worker.log`. Tested on Windows: before, LOCAL
+  SERVICE could change every file; after, nothing, and it can't read `worker.env`. Server code is unchanged.
+  Found by Codebrief's weekly AI audit.
+
 ## [0.3.0] - 2026-12-08
 
 First public release (0.1 and 0.2 were private test builds).
@@ -44,5 +55,6 @@ Full audit before the first public release (Claude + an independent Codex pass),
 - Files are copied into the synced folder under a temporary name and renamed, so a sync client never sees
   half a file (also when the save folder is on another drive).
 
-[Unreleased]: https://github.com/H0m3Lab/splitarr/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/H0m3Lab/splitarr/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/H0m3Lab/splitarr/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/H0m3Lab/splitarr/releases/tag/v0.3.0

@@ -37,6 +37,7 @@ worker/worker.py          GPU worker loop (claim, split, save, report)
 worker/separate.py        child process: audio-separator, prints one JSON line
 deploy/setup-env.ps1      worker PC: venv, CUDA torch, packages, ffmpeg, deno
 deploy/install-task.ps1   worker PC: boot task + token file ACL
+deploy/lock-folder.ps1    worker PC: folder ACL (admins change, worker writes work/models/log only)
 deploy/serve-worker.cmd   started by the task; reads C:\Splitarr\worker.env
 deploy/restart.ps1        restart the worker (only Splitarr's own processes)
 tests/                    test_security.py (server), test_worker.py (worker)

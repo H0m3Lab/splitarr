@@ -8,6 +8,8 @@ $account = "$env:COMPUTERNAME\$User"
 if (-not (Test-Path 'C:\Splitarr\worker.env')) { throw 'Create C:\Splitarr\worker.env first (SPLITARR_URL + SPLITARR_WORKER_TOKEN).' }
 # the token file: only this account, SYSTEM and Administrators may read it
 icacls 'C:\Splitarr\worker.env' /inheritance:r /grant:r "${account}:F" 'SYSTEM:F' 'Administrators:F' | Out-Null
+# the worker account may write only where the worker writes (work\, models\, worker.log)
+& (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root 'C:\Splitarr' -Account $account
 $act  = New-ScheduledTaskAction -Execute 'C:\Splitarr\serve-worker.cmd'
 $trig = New-ScheduledTaskTrigger -AtStartup
 $prin = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Limited

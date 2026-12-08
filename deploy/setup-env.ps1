@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Splitarr'
 New-Item -ItemType Directory -Force $root, "$root\app", "$root\models", "$root\data", "$root\tools" | Out-Null
+# Lock the folder before anything runnable lands in it (see lock-folder.ps1).
+& (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root $root
 $log = "$root\setup.log"
 function Log($m) { "$(Get-Date -Format s) $m" | Tee-Object -FilePath $log -Append }
 if (-not (Test-Path "$root\venv\Scripts\python.exe")) {
