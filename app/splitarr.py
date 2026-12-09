@@ -33,7 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -189,9 +189,21 @@ def to_wav(jid: str, src: Path) -> Path:
     return dest
 
 
+def take_for_prep(jid: str) -> dict | None:
+    """The job, moved to 'prep' in one step under the lock; None if it was deleted (or taken) meanwhile."""
+    with lock:
+        job = jobs.get(jid)
+        if not job or job["status"] not in ("queued", "prep"):
+            return None
+        job.update(status="prep", started=time.time())   # delete_job() refuses 'prep' from here on
+        save(job)
+    return job
+
+
 def prep(jid: str) -> None:
-    job = jobs[jid]
-    update(jid, status="prep", started=time.time())
+    job = take_for_prep(jid)
+    if job is None:
+        return
     try:
         if job["kind"] == "url":
             update(jid, stage="Downloading audio")
@@ -208,8 +220,10 @@ def prep(jid: str) -> None:
 def prep_loop() -> None:
     while True:
         jid = prep_q.get()
-        if jid in jobs and jobs[jid]["status"] in ("queued", "prep"):
+        try:            # one bad job (or a job deleted at the wrong moment) must never stop all preparing
             prep(jid)
+        except Exception as e:
+            print(f"prep {jid}: {e!r}", flush=True)
 
 
 def housekeeping_loop() -> None:
@@ -436,6 +450,10 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "Unknown host name. Add it to SPLITARR_ALLOWED_HOSTS."}, status_code=421)
         if request.method not in ("GET", "HEAD") and request.headers.get("x-splitarr") != "1":
             return JSONResponse({"detail": "Missing X-Splitarr header."}, status_code=403)
+    # A chunked body has no length to check up front and would be read whole before any limit applies (an anonymous
+    # 300 MB login body took 600 MB of memory, 2026-12-09). Browsers and the worker always send Content-Length.
+    if "transfer-encoding" in request.headers:
+        return JSONResponse({"detail": "Send a Content-Length (chunked bodies are not accepted)."}, status_code=411)
     limit = MAX_LOGIN_BODY if path in ("/api/login", "/api/setup") else (MAX_UPLOAD_MB + 5) << 20
     try:
         too_big = int(request.headers.get("content-length") or 0) > limit

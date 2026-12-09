@@ -7,9 +7,14 @@ param([string]$Root = 'C:\Splitarr', [string]$Account = '')
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Root | Out-Null
 
+# 0. Administrators own everything. Set-Acl below only replaces the rule list: an account that created the folder first
+#    stayed its owner and could give itself write access back (owners may always change the rules).
+takeown /A /R /D Y /F $Root | Out-Null
+
 # 1. A new rule list replaces the whole old one (icacls /grant:r keeps entries for accounts it doesn't name).
 $acl = New-Object System.Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true, $false)
+$acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
 foreach ($r in @(@('S-1-5-32-544', 'FullControl'), @('S-1-5-18', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute'))) {
   $sid = New-Object System.Security.Principal.SecurityIdentifier $r[0]   # Administrators, SYSTEM, Users
   $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $sid, $r[1],

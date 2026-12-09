@@ -50,5 +50,21 @@ for route, data in (("progress", {"stage": "s"}), ("result", {"saved_vocals": "x
 check("input without attempt refused", c.get(f"/api/worker/jobs/{jid}/input", headers=W).status_code in (409, 422))
 check("bad device value ignored", c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": 2, "stage": "s", "device": "<img>"}).status_code == 200 and s.jobs[jid]["device"] in (None, "gpu", "cpu"))
 check("current attempt-2 result -> 200", c.post(f"/api/worker/jobs/{jid}/result", headers=W, data={"attempt": 2, "saved_vocals": "Songs/a.mp3"}).status_code == 200)
+# Antigravity audit 2026-12-09
+check("chunked body refused before it is read -> 411",
+      c.post("/api/login", content=iter([b"x" * 1024] * 4), headers={**H, "host": "localhost"}).status_code == 411)
+gone = s.new_job("url", "https://youtu.be/x", "mp3", "t")["id"]
+with s.lock:
+    s.jobs.pop(gone)             # deleted between the queue and prep()
+try:
+    s.prep(gone); check("prep() of a job deleted meanwhile returns quietly", True)
+except Exception as e:
+    check(f"prep() of a job deleted meanwhile returns quietly ({e!r})", False)
+here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "deploy")
+lock_ps = open(os.path.join(here, "lock-folder.ps1"), encoding="utf-8").read()
+setup_ps = open(os.path.join(here, "setup-env.ps1"), encoding="utf-8").read()
+check("installer takes ownership of the folder", "takeown /A /R" in lock_ps and "SetOwner(" in lock_ps)
+check("installer starts over in a folder it did not lock", "AreAccessRulesProtected" in setup_ps
+      and setup_ps.index("Remove-Item -Recurse -Force $root") < setup_ps.index("venv\\Scripts\\python.exe"))
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

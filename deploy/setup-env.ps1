@@ -1,6 +1,13 @@
 # Splitarr: one-time environment setup on the GPU PC (idempotent)
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Splitarr'
+# A folder an earlier run did not lock (owner not Administrators/SYSTEM, or rules not protected) may hold planted
+# programs (venv\python.exe, ffmpeg.exe) that this elevated script would run: start it over from nothing.
+if (Test-Path $root) {
+  $a = Get-Acl $root
+  $trusted = $a.AreAccessRulesProtected -and ($a.Owner -in 'BUILTIN\Administrators', 'NT AUTHORITY\SYSTEM')
+  if (-not $trusted) { Write-Host "C:\Splitarr was not set up by this installer: removing it and starting over"; Remove-Item -Recurse -Force $root }
+}
 New-Item -ItemType Directory -Force $root, "$root\app", "$root\models", "$root\data", "$root\tools" | Out-Null
 # Lock the folder before anything runnable lands in it (see lock-folder.ps1).
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root $root

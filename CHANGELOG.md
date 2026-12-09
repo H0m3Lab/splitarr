@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
+### Security
+- Requests with a chunked body are refused (411). Their size could not be checked up front, so an anonymous
+  300 MB login request was read into memory whole.
+- Worker installer: Administrators now take ownership of `C:\Splitarr`, and a folder an earlier run did not lock is
+  removed and set up again, so programs planted there by another account are never run elevated.
+
+### Fixed
+- A song deleted at the moment it was about to be prepared could stop the preparing thread for good; the step now
+  happens under the lock and the loop survives any single failure.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added
