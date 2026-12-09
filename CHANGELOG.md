@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
 - Built-in login. The first person to open the page creates the admin login (user name + password of at least
   12 characters); everyone after that gets a sign-in page. "Sign out" on both pages signs out every browser.
   `python splitarr.py reset-login` (in Docker: `docker exec splitarr python splitarr.py reset-login`) removes the
-  login, so the next visitor creates a new one. The login is kept in `/data/login.json` (no new settings).
+  login, so the next visitor creates a new one. The login is kept in `/data/login.json`.
+- Setting `SPLITARR_TRUSTED_PROXIES`: the https reverse proxy's address, so the sign-in cookie is marked Secure.
 
 ### Security
 - The web API had no authentication: the `X-Splitarr` header is only a CSRF guard, so any client on the network
@@ -23,11 +24,17 @@ All notable changes to this project are documented here. The format follows
   limited to 64 KB). The host check and the `X-Splitarr` header stay. Public on purpose: the sign-in page, its
   style sheet and fonts, and `/api/status`, which now shows only the version unless signed in. `/api/worker/*`
   keeps its worker token. Regression tests: `tests/test_login.py`.
+- The cookie's Secure flag believed `X-Forwarded-Proto` from any client. It is now believed only from the new
+  setting `SPLITARR_TRUSTED_PROXIES` (IP addresses or networks, default none; junk entries are refused with a
+  log line), and the Docker image starts uvicorn with `--no-proxy-headers`, so the address checked is the real
+  connecting one. Splitarr has no Origin/Referer check (its CSRF guard is the `X-Splitarr` header), so nothing
+  else depended on the scheme. Found by a Codex review; proven with a failing test first.
 - Worker answers could skip the attempt fencing: progress, input, result and fail checked the attempt number only
   when one was sent, so a late answer from a claim whose lease had run out could leave it out and still finish,
   fail or delete the input of the current claim. The attempt number is now required on all four (the worker
   always sends it). Regression test in `tests/test_security.py`.
-  Both found by a Codex read-only audit (2026-12-09), proven with failing tests before the fix.
+  The login and attempt-number leads were found by a Codex read-only audit (2026-12-09), proven with failing
+  tests before the fix.
 
 ## [0.3.1] - 2026-12-08
 

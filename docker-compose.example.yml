@@ -9,6 +9,7 @@ services:
     environment:
       SPLITARR_WORKER_NAME: GPU PC
       SPLITARR_ALLOWED_HOSTS: split.example.org   # names you open the page under (IPs + localhost always work)
+      # SPLITARR_TRUSTED_PROXIES: 192.0.2.10   # only behind an https reverse proxy: its address (see README)
     volumes:
       - ./data:/data
     networks: [apps]

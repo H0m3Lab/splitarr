@@ -79,8 +79,28 @@ check("wrong password -> 401", u.post("/api/login", json={"user": "admin", "pass
 check("wrong user -> 401", u.post("/api/login", json={"user": "root", "password": PW}, headers=H).status_code == 401)
 r = u.post("/api/login", json={"user": "admin", "password": PW}, headers=H)
 check("right password -> 200", r.status_code == 200 and u.get("/api/jobs", headers=H).status_code == 200)
-r = client().post("/api/login", json={"user": "admin", "password": PW}, headers={**H, "x-forwarded-proto": "https"})
-check("cookie Secure behind https", "; secure" in r.headers.get("set-cookie", "").lower())
+# X-Forwarded-Proto is believed only from SPLITARR_TRUSTED_PROXIES (Codex review 2026-12-09): any client can send it
+import ipaddress
+parse = getattr(s, "parse_networks", None)
+def secure_flag(peer, proto="https"):
+    r = TestClient(s.app, follow_redirects=False, client=(peer, 50000)).post(
+        "/api/login", json={"user": "admin", "password": PW}, headers={**H, "x-forwarded-proto": proto})
+    return r.status_code == 200 and "; secure" in r.headers.get("set-cookie", "").lower()
+check("trusted proxies default none", getattr(s, "TRUSTED_PROXIES", None) == [])
+check("untrusted peer + X-Forwarded-Proto: https -> no Secure", not secure_flag("203.0.113.7"))
+check("parse IPs and CIDRs", parse is not None and parse("192.0.2.10, 198.51.100.0/24") ==
+      [ipaddress.ip_network("192.0.2.10/32"), ipaddress.ip_network("198.51.100.0/24")])
+check("parse refuses junk", parse is not None and parse("nonsense, 300.1.1.1, 10.0.0.0/33, ,example.org, 192.0.2.1") ==
+      [ipaddress.ip_network("192.0.2.1/32")])
+check("parse empty -> none", parse is not None and parse("") == [])
+if parse:
+    s.TRUSTED_PROXIES = parse("192.0.2.10, 198.51.100.0/24")
+    check("trusted proxy IP -> Secure", secure_flag("192.0.2.10"))
+    check("trusted proxy network -> Secure", secure_flag("198.51.100.77"))
+    check("IPv4-mapped IPv6 peer counts as IPv4", secure_flag("::ffff:192.0.2.10"))
+    check("peer outside the list -> no Secure", not secure_flag("192.0.2.11"))
+    check("trusted proxy saying http -> no Secure", not secure_flag("192.0.2.10", "http"))
+    s.TRUSTED_PROXIES = []
 check("oversized login form -> 413", anon.post("/api/login", content=b"x" * (70 * 1024), headers={**H, "content-type": "application/json"}).status_code == 413)
 s.fails.clear()
 codes = [anon.post("/api/login", json={"user": "admin", "password": f"wrong{i}"}, headers=H).status_code for i in range(s.MAX_FAILS)]

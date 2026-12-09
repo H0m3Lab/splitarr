@@ -81,7 +81,9 @@ CHANGELOG line.
 - Built-in login (0.4.0): the first visitor creates it (`/data/login.json`, PBKDF2 hash), signed session cookie,
   attempt limit, `python splitarr.py reset-login`. The guard middleware in `app/splitarr.py` checks, before any
   handler: host (IP, `localhost` or `SPLITARR_ALLOWED_HOSTS`), `X-Splitarr: 1` on every non-GET, size limits,
-  then the login. Links only for `SPLITARR_ALLOWED_SITES` with YouTube-only extractors (no SSRF).
+  then the login. `X-Forwarded-Proto` counts only from `SPLITARR_TRUSTED_PROXIES` (`scheme()`; uvicorn runs
+  with `--no-proxy-headers`, so `request.client.host` is the real peer). No Origin/Referer check exists (CSRF
+  guard = the header). Links only for `SPLITARR_ALLOWED_SITES` with YouTube-only extractors (no SSRF).
   Keep `tests/test_login.py` and `tests/test_security.py` passing.
 - Routes: public (host check, header on POST): GET `/login`, `/setup`, `/style.css`, `/fonts/*`, `/api/status`
   (version only unless signed in), POST `/api/setup` (only while no login exists), `/api/login`. Login + host +

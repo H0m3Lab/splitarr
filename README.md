@@ -66,6 +66,7 @@ Python processes). The model downloads itself on the first song.
 | SPLITARR_FFMPEG_TIMEOUT | 900 | | |
 | SPLITARR_LEASE_SECONDS | 2700 | | |
 | SPLITARR_KEEP_DAYS | 365 | | |
+| SPLITARR_TRUSTED_PROXIES | (none) | | |
 
 ## Security model
 
@@ -78,6 +79,10 @@ after the first start. After that everyone gets a sign-in page; "Sign out" signs
   sign-ins lock that address out for 15 minutes (behind a reverse proxy everyone shares the proxy's address:
   open the page by IP meanwhile).
 - Outside the login: the sign-in page, `/api/status` (version only, for health checks) and the worker API.
+- Behind an https reverse proxy, set `SPLITARR_TRUSTED_PROXIES` to the proxy's IP address or network
+  (`192.0.2.10`, `198.51.100.0/24`, comma-separated) so its `X-Forwarded-Proto` is believed and the sign-in cookie
+  is marked Secure. From any other address that header is ignored; the container log names an address that sent
+  it. Empty (default) = ignored from everyone.
 
 - The page answers only under an IP address, `localhost` or a name in `SPLITARR_ALLOWED_HOSTS`
   (anything else gets "Unknown host name", which stops DNS rebinding).

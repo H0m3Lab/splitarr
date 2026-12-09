@@ -51,6 +51,9 @@ MAX_ACTIVE = int(os.environ.get("SPLITARR_MAX_ACTIVE", "25"))
 ALLOWED_SITES = [h.strip().lower() for h in os.environ.get("SPLITARR_ALLOWED_SITES", "youtube.com,youtu.be").split(",") if h.strip()]
 # Names the web page answers under (besides IP addresses and localhost): stops DNS rebinding.
 ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("SPLITARR_ALLOWED_HOSTS", "").split(",") if h.strip()}
+# Reverse proxies (IPs or networks, comma-separated) whose X-Forwarded-Proto header is believed. Default none:
+# any client can send that header, so from anyone else it is ignored. Parsed by parse_networks() below.
+TRUSTED_PROXIES_RAW = os.environ.get("SPLITARR_TRUSTED_PROXIES", "")
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
 JOB_ID = re.compile(r"^[a-f0-9]{12}$")
 NOISE = re.compile(r"\s*[\(\[][^\)\]]*\b(official|lyrics?|lyric video|audio|video|visuali[sz]er|hd|4k|mv)\b[^\)\]]*[\)\]]", re.I)
@@ -345,6 +348,52 @@ def take_attempt(addr: str) -> bool:
         return True
 
 
+def parse_networks(raw: str) -> list:
+    """"192.0.2.10, 198.51.100.0/24" -> [ip_network]. Anything that is not an IP address or network is
+    refused (left out, with a warning in the log), so a typo never trusts more than intended."""
+    out = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            print(f"SPLITARR_TRUSTED_PROXIES: {part!r} is not an IP address or network, ignored", flush=True)
+    return out
+
+
+TRUSTED_PROXIES = parse_networks(TRUSTED_PROXIES_RAW)
+warned_proxies: set[str] = set()
+
+
+def peer_trusted(addr: str) -> bool:
+    """True when the TCP peer is in SPLITARR_TRUSTED_PROXIES (an IPv4-mapped IPv6 address counts as IPv4)."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip in n for n in TRUSTED_PROXIES)
+
+
+def scheme(request: Request) -> str:
+    """How the browser reached the page. "https" when uvicorn itself serves TLS, or when the request came from a
+    SPLITARR_TRUSTED_PROXIES address that says so in X-Forwarded-Proto. From any other client that header is
+    ignored (logged once per address, so a missing proxy entry is easy to find). Proven: tests/test_login.py."""
+    if request.url.scheme == "https":
+        return "https"
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    peer = request.client.host if request.client else ""
+    if proto in ("http", "https") and peer_trusted(peer):
+        return proto
+    if proto == "https" and peer not in warned_proxies:
+        warned_proxies.add(peer)
+        print(f"web: {peer} says the page is https (X-Forwarded-Proto) but is not in SPLITARR_TRUSTED_PROXIES; "
+              "ignored. If it is your reverse proxy, add its address to SPLITARR_TRUSTED_PROXIES", flush=True)
+    return "http"
+
+
 def is_public(path: str) -> bool:
     return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css") \
         or path.startswith("/fonts/")
@@ -444,9 +493,9 @@ class Credentials(BaseModel):
 
 
 def session_cookie(response: JSONResponse, request: Request, value: str, max_age: int) -> None:
-    # Secure when the page came over https (directly or through an https reverse proxy): the browser then
-    # never sends the cookie over plain http
-    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    # Secure when the page came over https (directly, or through a trusted https reverse proxy): the browser
+    # then never sends the cookie over plain http
+    secure = scheme(request) == "https"
     response.set_cookie(COOKIE, value, max_age=max_age, path="/", httponly=True, samesite="strict", secure=secure)
 
 

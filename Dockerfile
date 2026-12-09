@@ -10,4 +10,4 @@ WORKDIR /app
 USER 99:100
 EXPOSE 8790
 HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8790/api/status')"
-CMD ["uvicorn", "splitarr:app", "--host", "0.0.0.0", "--port", "8790", "--no-access-log"]
+CMD ["uvicorn", "splitarr:app", "--host", "0.0.0.0", "--port", "8790", "--no-access-log", "--no-proxy-headers"]
