@@ -32,7 +32,7 @@ Job states: `queued` → `prep` → `ready` → `splitting` (claimed, lease + at
 
 ```
 app/splitarr.py           server: routes, guard middleware, queue, download/decode
-app/static/               index.html (running songs), history.html, style.css, fonts
+app/static/               index.html (running songs), history.html, login.html (sign in / setup), style.css, fonts
 worker/worker.py          GPU worker loop (claim, split, save, report)
 worker/separate.py        child process: audio-separator, prints one JSON line
 deploy/setup-env.ps1      worker PC: venv, CUDA torch, packages, ffmpeg, deno
@@ -40,7 +40,7 @@ deploy/install-task.ps1   worker PC: boot task + token file ACL
 deploy/lock-folder.ps1    worker PC: folder ACL (admins change, worker writes work/models/log only)
 deploy/serve-worker.cmd   started by the task; reads C:\Splitarr\worker.env
 deploy/restart.ps1        restart the worker (only Splitarr's own processes)
-tests/                    test_security.py (server), test_worker.py (worker)
+tests/                    test_login.py + test_security.py (server), test_worker.py (worker)
 docs/                     security audit reports
 ```
 
@@ -49,12 +49,12 @@ docs/                     security audit reports
 | Task | Command |
 |---|---|
 | Install (server deps) | `pip install -r requirements.txt` |
-| Test | `pip install httpx2 requests && python tests/test_security.py && python tests/test_worker.py` |
+| Test | `pip install httpx2 requests && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
 | Run locally | `cd app && SPLITARR_DATA=./data SPLITARR_WORKER_TOKEN=dev uvicorn splitarr:app --port 8790` |
 | Docker image | `docker build -t splitarr:local .` |
 
-CI (`.github/workflows/ci.yml`) runs compile, ruff, both test files, docker build and gitleaks. Keep it green.
+CI (`.github/workflows/ci.yml`) runs compile, ruff, the test files, docker build and gitleaks. Keep it green.
 
 ## Configuration
 
@@ -78,12 +78,16 @@ CHANGELOG line.
 
 ## Security
 
-- No login. The guard middleware in `app/splitarr.py` is the protection: the page answers only under an IP,
-  `localhost` or `SPLITARR_ALLOWED_HOSTS`; every non-GET needs `X-Splitarr: 1`; links only for
-  `SPLITARR_ALLOWED_SITES` with YouTube-only extractors (no SSRF). Keep `tests/test_security.py` passing.
-- Routes: GET `/api/status`, `/api/jobs` (host check); POST `/api/jobs`, `/api/upload`,
-  `/api/jobs/{id}/rerun`, DELETE `/api/jobs/{id}` (host check + header); `/api/worker/*` (worker token,
-  constant-time compare, attempt fencing). No `/docs` or `/openapi.json`.
+- Built-in login (0.4.0): the first visitor creates it (`/data/login.json`, PBKDF2 hash), signed session cookie,
+  attempt limit, `python splitarr.py reset-login`. The guard middleware in `app/splitarr.py` checks, before any
+  handler: host (IP, `localhost` or `SPLITARR_ALLOWED_HOSTS`), `X-Splitarr: 1` on every non-GET, size limits,
+  then the login. Links only for `SPLITARR_ALLOWED_SITES` with YouTube-only extractors (no SSRF).
+  Keep `tests/test_login.py` and `tests/test_security.py` passing.
+- Routes: public (host check, header on POST): GET `/login`, `/setup`, `/style.css`, `/fonts/*`, `/api/status`
+  (version only unless signed in), POST `/api/setup` (only while no login exists), `/api/login`. Login + host +
+  header: every page, GET `/api/jobs`, POST `/api/jobs`, `/api/upload`, `/api/jobs/{id}/rerun`, `/api/logout`,
+  DELETE `/api/jobs/{id}`. `/api/worker/*`: worker token (constant-time compare) + required attempt number
+  (fencing). No `/docs` or `/openapi.json`.
 - Never hardcode credentials or private values (real IPs, host names, domains, keys, names). Use
   placeholders like `example.com` / `192.0.2.10` in code, tests, and docs.
 

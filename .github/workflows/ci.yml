@@ -31,6 +31,7 @@ jobs:
       - name: Security tests
         run: |
           pip install -r requirements.txt httpx2 requests
+          python tests/test_login.py
           python tests/test_security.py
           python tests/test_worker.py
 

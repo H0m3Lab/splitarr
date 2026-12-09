@@ -33,7 +33,7 @@ docker compose up -d --build
 ```
 
 Put it behind your reverse proxy with HTTPS (the worker refuses plain `http://`), and open the page under a
-name listed in `SPLITARR_ALLOWED_HOSTS`.
+name listed in `SPLITARR_ALLOWED_HOSTS`. Open it right away: the first visitor creates the admin login.
 
 ### GPU worker (Windows, as admin)
 
@@ -69,7 +69,15 @@ Python processes). The model downloads itself on the first song.
 
 ## Security model
 
-There is no login: run it on a network you trust, behind your reverse proxy.
+The page has its own login. **The first person to open it creates the admin login**, so open it yourself right
+after the first start. After that everyone gets a sign-in page; "Sign out" signs out every browser.
+
+- Forgot the password? `docker exec splitarr python splitarr.py reset-login` removes the login (songs and history
+  stay); the next person to open the page creates a new one, so open it right away.
+- The password is stored only as a PBKDF2 hash in `/data/login.json`. Sessions last 30 days. Ten wrong
+  sign-ins lock that address out for 15 minutes (behind a reverse proxy everyone shares the proxy's address:
+  open the page by IP meanwhile).
+- Outside the login: the sign-in page, `/api/status` (version only, for health checks) and the worker API.
 
 - The page answers only under an IP address, `localhost` or a name in `SPLITARR_ALLOWED_HOSTS`
   (anything else gets "Unknown host name", which stops DNS rebinding).
@@ -80,10 +88,13 @@ There is no login: run it on a network you trust, behind your reverse proxy.
 - The worker API (`/api/worker/*`) needs `SPLITARR_WORKER_TOKEN`; the worker talks HTTPS only, never follows
   redirects, and its child processes never see the token.
 
-Audit reports are in `docs/`. Tests: `python tests/test_security.py` and `python tests/test_worker.py`.
+Audit reports are in `docs/`. Tests: `python tests/test_login.py`, `python tests/test_security.py` and
+`python tests/test_worker.py`.
 
 ## Troubleshooting
 
+- **Locked out or forgot the password**: `docker exec splitarr python splitarr.py reset-login`, then open the page
+  and create the login again.
 - **"Unknown host name"**: add the name you open the page under to `SPLITARR_ALLOWED_HOSTS`.
 - **"Only YouTube links can be split"**: the link's site is not in `SPLITARR_ALLOWED_SITES`.
 - **YouTube downloads fail**: rebuild the server image so it gets the newest yt-dlp:

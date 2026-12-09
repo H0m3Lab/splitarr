@@ -8,7 +8,7 @@
 </head>
 <body>
 <main>
-  <div class="nav"><a href="history.html">History</a></div>
+  <div class="nav"><a href="history.html">History</a> · <button class="link" id="signout">Sign out</button></div>
   <h1>Splitarr</h1>
   <p class="sub">Paste a YouTube link. The voice and the instrumental land in your MyDrive.</p>
 
@@ -39,10 +39,16 @@ const mdPath = p => "MyDrive \\ " + p.replaceAll("/", " \\ ");
 
 async function api(path, opts = {}) {
   const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Splitarr": "1"}});
+  if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }  // session ended: sign in again
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
   return body;
 }
+// Sign out ends the session in every browser, then shows the sign-in page.
+document.querySelector("#signout").onclick = async () => {
+  await fetch("api/logout", {method: "POST", headers: {"X-Splitarr": "1"}}).catch(() => {});
+  location.href = "login";
+};
 
 function render(list) {
   if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link above.</div>'; return; }

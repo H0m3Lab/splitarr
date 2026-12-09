@@ -2,7 +2,7 @@
 services:
   splitarr:
     build: .
-    image: splitarr:0.3.0
+    image: splitarr:0.4.0
     container_name: splitarr
     restart: unless-stopped
     env_file: .env

@@ -10,6 +10,9 @@ polls this server (worker/worker.py). Flow of one song:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import queue
@@ -17,6 +20,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import ipaddress
@@ -25,11 +29,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -227,6 +231,125 @@ def housekeeping() -> None:
             shutil.rmtree(job_dir(j["id"]), ignore_errors=True)
 
 
+# ---------- web login ----------
+# 0.4.0: the first person to open the page creates the admin login (user + password); everyone after that gets
+# a sign-in page. The password is kept only as a PBKDF2 hash in /data/login.json; a signed cookie keeps you
+# signed in. `python splitarr.py reset-login` removes it, so the next visitor creates a new one.
+# Outside the login on purpose: /login, /setup, the style sheet and fonts (the sign-in page needs them),
+# /api/status (health check; only the version unless signed in) and /api/worker/* (worker token instead).
+LOGIN_FILE = DATA / "login.json"
+PBKDF2_ITER = 600_000
+SESSION_DAYS = 30
+COOKIE = "splitarr_session"
+USER_RE = re.compile(r"[A-Za-z0-9._@-]{1,64}")
+MIN_PW = 12
+MAX_FAILS, FAIL_WINDOW = 10, 900
+MAX_LOGIN_BODY = 64 * 1024
+fails: dict[str, tuple[int, float]] = {}  # client address -> (sign-in attempts, time of the first one)
+fails_lock = threading.Lock()
+
+
+def hash_pw(pw: str, salt: bytes | None = None, iterations: int = PBKDF2_ITER) -> str:
+    salt = salt if salt is not None else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+
+
+def check_pw(pw: str, stored: str) -> bool:
+    try:
+        algo, iterations, salt, _ = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        return hmac.compare_digest(hash_pw(pw, bytes.fromhex(salt), int(iterations)), stored)
+    except ValueError:
+        return False
+
+
+def get_login() -> dict | None:
+    """{user, pw_hash, session_key} or None while nobody has set up the login yet. A damaged file raises
+    (fails closed: nobody can sign in or create a new login until `reset-login`)."""
+    try:
+        return json.loads(LOGIN_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def write_private(path: Path, data: dict) -> None:
+    """Write a 0600 file under a temporary name (only the app's own user can read the hash)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+
+def create_login(user: str, pw: str) -> str | None:
+    """Save the first login and return its session key, or None if someone already set one. The complete file
+    is hard-linked into place, which fails if login.json exists: the first one wins, and nobody ever reads a
+    half-written file."""
+    key = secrets.token_hex(32)
+    tmp = DATA / f".login-{uuid.uuid4().hex}.tmp"
+    write_private(tmp, {"user": user, "pw_hash": hash_pw(pw), "session_key": key, "created": time.time()})
+    try:
+        os.link(tmp, LOGIN_FILE)
+        return key
+    except FileExistsError:
+        return None
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def end_all_sessions() -> None:
+    """New session key: every signed-in browser (and any copied cookie) has to sign in again."""
+    login = get_login()
+    if not login:
+        return
+    login["session_key"] = secrets.token_hex(32)
+    tmp = DATA / f".login-{uuid.uuid4().hex}.tmp"
+    write_private(tmp, login)
+    tmp.replace(LOGIN_FILE)
+
+
+def reset_login() -> None:
+    LOGIN_FILE.unlink(missing_ok=True)
+
+
+def make_session(user: str, key: str, days: int = SESSION_DAYS) -> str:
+    msg = f"{user}|{int(time.time()) + days * 86400}"
+    sig = hmac.new(bytes.fromhex(key), msg.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{msg}|{sig}".encode()).decode()
+
+
+def session_ok(value: str | None, login: dict | None) -> bool:
+    """True if the cookie was signed with the current login's key, is for its user and has not expired."""
+    if not value or not login:
+        return False
+    try:
+        user, exp, sig = base64.urlsafe_b64decode(value.encode()).decode().rsplit("|", 2)
+        want = hmac.new(bytes.fromhex(login["session_key"]), f"{user}|{exp}".encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, want) and user == login["user"] and int(exp) > time.time()
+    except (ValueError, UnicodeDecodeError, KeyError):
+        return False
+
+
+def take_attempt(addr: str) -> bool:
+    """Check the limit and count this sign-in attempt in one step (under the lock, before the password check),
+    so parallel attempts cannot pass the limit. False = over the limit. A successful sign-in clears the count.
+    Behind a reverse proxy every client shares the proxy's address, so ten wrong guesses lock everyone out for
+    15 minutes (accepted: open Splitarr by IP address meanwhile)."""
+    with fails_lock:
+        n, first = fails.get(addr, (0, 0.0))
+        if time.time() - first > FAIL_WINDOW:
+            n, first = 0, time.time()
+        if n >= MAX_FAILS:
+            return False
+        fails[addr] = (n + 1, first)
+        return True
+
+
+def is_public(path: str) -> bool:
+    return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css") \
+        or path.startswith("/fonts/")
+
+
 # ---------- web ----------
 app = FastAPI(title="Splitarr", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -248,22 +371,38 @@ def host_ok(host_header: str) -> bool:
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    """No login: so the page only answers under an IP, localhost or SPLITARR_ALLOWED_HOSTS (DNS rebinding),
-    and every change needs the X-Splitarr header, which a foreign web page can't send without a CORS
-    preflight that this app never allows (CSRF). The worker API has its own token instead."""
+    """Checks every request before any handler runs, in this order:
+    1. the page answers only under an IP, localhost or SPLITARR_ALLOWED_HOSTS (DNS rebinding: a foreign page
+       can neither use it nor claim the first login);
+    2. every change needs the X-Splitarr header, which a foreign web page can't send without a CORS preflight
+       that this app never allows (CSRF);
+    3. size limits (uploads; 64 KB for the sign-in forms);
+    4. the login: everything except the few public paths needs a valid session cookie.
+    The worker API skips 1, 2 and 4: it has its own token, checked in each worker route."""
     path = request.url.path
-    if not path.startswith("/api/worker/"):
+    request.state.signed_in = False
+    worker = path.startswith("/api/worker/")
+    if not worker:
         if not host_ok(request.headers.get("host", "")):
             return JSONResponse({"detail": "Unknown host name. Add it to SPLITARR_ALLOWED_HOSTS."}, status_code=421)
         if request.method not in ("GET", "HEAD") and request.headers.get("x-splitarr") != "1":
             return JSONResponse({"detail": "Missing X-Splitarr header."}, status_code=403)
+    limit = MAX_LOGIN_BODY if path in ("/api/login", "/api/setup") else (MAX_UPLOAD_MB + 5) << 20
     try:
-        too_big = int(request.headers.get("content-length") or 0) > (MAX_UPLOAD_MB + 5) << 20
+        too_big = int(request.headers.get("content-length") or 0) > limit
     except ValueError:
         too_big = True
     if too_big:
-        return JSONResponse({"detail": f"Request is larger than {MAX_UPLOAD_MB} MB."}, status_code=413)
-    return await call_next(request)
+        return JSONResponse({"detail": "Request is too large."}, status_code=413)
+    if worker:
+        return await call_next(request)
+    login = get_login()
+    request.state.signed_in = session_ok(request.cookies.get(COOKIE), login)
+    if request.state.signed_in or is_public(path):
+        return await call_next(request)
+    if path.startswith("/api/"):
+        return JSONResponse({"detail": "Sign in first."}, status_code=401)
+    return RedirectResponse("/setup" if login is None else "/login", status_code=303)
 
 
 class UrlJob(BaseModel):
@@ -289,9 +428,85 @@ def public(job: dict) -> dict:
 
 
 @app.get("/api/status")
-def status():
+def status(request: Request):
+    """Public health check: only the version unless signed in (the worker's name may be a person's name)."""
+    if not request.state.signed_in:
+        return {"version": VERSION}
     online = time.time() - worker_seen["at"] < 60
     return {"version": VERSION, "worker": {"name": WORKER_NAME, "online": online, "device": worker_seen["device"]}}
+
+
+# ---------- sign-in routes ----------
+class Credentials(BaseModel):
+    user: str = ""
+    password: str = ""
+    password2: str = ""
+
+
+def session_cookie(response: JSONResponse, request: Request, value: str, max_age: int) -> None:
+    # Secure when the page came over https (directly or through an https reverse proxy): the browser then
+    # never sends the cookie over plain http
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    response.set_cookie(COOKIE, value, max_age=max_age, path="/", httponly=True, samesite="strict", secure=secure)
+
+
+@app.get("/login")
+@app.get("/setup")
+def login_page(request: Request):
+    """One page for both: it reads the address to know which form to show."""
+    want = "/setup" if get_login() is None else "/login"
+    if request.url.path != want:
+        return RedirectResponse(want, status_code=303)
+    return FileResponse(APP_DIR / "static" / "login.html")
+
+
+@app.post("/api/setup")
+def setup(body: Credentials, request: Request):
+    """Create the one admin login. Only while none exists; the first one wins."""
+    if get_login() is not None:
+        raise HTTPException(409, "A login already exists. Sign in instead.")
+    user = body.user.strip()
+    if not USER_RE.fullmatch(user):
+        raise HTTPException(400, "User name: 1-64 letters, digits, dot, dash, underscore or @.")
+    if len(body.password) < MIN_PW:
+        raise HTTPException(400, f"The password needs at least {MIN_PW} characters.")
+    if body.password != body.password2:
+        raise HTTPException(400, "The two passwords are different.")
+    key = create_login(user, body.password)
+    if not key:
+        raise HTTPException(409, "A login already exists. Sign in instead.")  # someone else was a moment faster
+    print(f"web login created for user {user}", flush=True)
+    r = JSONResponse({"ok": True})
+    session_cookie(r, request, make_session(user, key), SESSION_DAYS * 86400)
+    return r
+
+
+@app.post("/api/login")
+def login(body: Credentials, request: Request):
+    current = get_login()
+    if current is None:
+        raise HTTPException(409, "No login exists yet. Open the page to create one.")
+    addr = request.client.host if request.client else "?"
+    if not take_attempt(addr):
+        raise HTTPException(429, "Too many failed sign-ins. Wait 15 minutes.")
+    # both compares always run (& not and): the answer time does not tell whether the user name was right
+    if hmac.compare_digest(body.user.strip().encode(), current["user"].encode()) & check_pw(body.password, current["pw_hash"]):
+        with fails_lock:
+            fails.pop(addr, None)
+        r = JSONResponse({"ok": True})
+        session_cookie(r, request, make_session(current["user"], current["session_key"]), SESSION_DAYS * 86400)
+        return r
+    print(f"web sign-in failed from {addr}", flush=True)
+    raise HTTPException(401, "Wrong user name or password.")
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    """Signs out every browser (new session key), not only this one. Needs a signed-in browser (middleware)."""
+    end_all_sessions()
+    r = JSONResponse({"ok": True})
+    session_cookie(r, request, "", 0)
+    return r
 
 
 @app.get("/api/jobs")
@@ -362,11 +577,12 @@ def delete_job(jid: str):
 
 
 # ---------- worker API (GPU PC) ----------
-def claimed(jid: str, attempt: int | None) -> dict:
+def claimed(jid: str, attempt: int) -> dict:
     """The job, if this worker still holds it: same attempt and still splitting (fences late answers
-    from a claim whose lease already ran out)."""
+    from a claim whose lease already ran out). Every claim-scoped route requires the attempt number, so
+    a late answer can't skip the fence by leaving it out."""
     job = get_job(jid)
-    if job["status"] != "splitting" or (attempt is not None and attempt != job.get("attempt")):
+    if job["status"] != "splitting" or attempt != job.get("attempt"):
         raise HTTPException(409, "Job is no longer assigned.")
     return job
 
@@ -393,7 +609,7 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
 
 
 @app.post("/api/worker/jobs/{jid}/progress")
-def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), attempt: int | None = Form(None),
+def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), attempt: int = Form(...),
                     x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
     worker_seen["at"] = time.time()
@@ -404,7 +620,7 @@ def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), at
 
 
 @app.get("/api/worker/jobs/{jid}/input")
-def worker_input(jid: str, attempt: int | None = None, x_worker_token: str | None = Header(None)):
+def worker_input(jid: str, attempt: int, x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
     claimed(jid, attempt)
     return FileResponse(job_dir(jid) / "input.wav", filename="input.wav")
@@ -412,7 +628,7 @@ def worker_input(jid: str, attempt: int | None = None, x_worker_token: str | Non
 
 @app.post("/api/worker/jobs/{jid}/result")
 def worker_result(jid: str, saved_vocals: str = Form(""), saved_instrumental: str = Form(""),
-                  device: str = Form(""), attempt: int | None = Form(None), x_worker_token: str | None = Header(None)):
+                  device: str = Form(""), attempt: int = Form(...), x_worker_token: str | None = Header(None)):
     """The worker saved both files into its synced MyDrive folder; only the paths come back."""
     worker_auth(x_worker_token)
     worker_seen["at"] = time.time()
@@ -427,13 +643,23 @@ def worker_result(jid: str, saved_vocals: str = Form(""), saved_instrumental: st
 
 
 @app.post("/api/worker/jobs/{jid}/fail")
-def worker_fail(jid: str, error: str = Form(...), attempt: int | None = Form(None),
+def worker_fail(jid: str, error: str = Form(...), attempt: int = Form(...),
                 x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
     claimed(jid, attempt)
     fail(jid, f"Splitting failed on {WORKER_NAME}: {error}")
     return {"ok": True}
 
+
+# ---------- command line ----------
+# `python splitarr.py reset-login` (in Docker: docker exec splitarr python splitarr.py reset-login) removes the
+# web login; the next person to open the page creates a new one. The server itself runs under uvicorn.
+if __name__ == "__main__":
+    if sys.argv[1:] == ["reset-login"]:
+        reset_login()
+        print("Web login removed. The next person to open the page creates a new one.")
+        sys.exit(0)
+    sys.exit("Usage: python splitarr.py reset-login   (the server runs with: uvicorn splitarr:app)")
 
 load_jobs()
 for target in (prep_loop, housekeeping_loop):

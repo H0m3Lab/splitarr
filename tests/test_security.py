@@ -15,6 +15,9 @@ for u, want in [("https://www.youtube.com/watch?v=x", True), ("https://youtu.be/
     check(f"site_allowed {u} == {want}", s.site_allowed(u) == want)
 c = TestClient(s.app)
 H = {"X-Splitarr": "1"}
+# 0.4.0: the page needs a login; this client creates it (first visitor) and stays signed in
+PW = "correct horse battery"
+check("first visitor creates the login", c.post("/api/setup", json={"user": "admin", "password": PW, "password2": PW}, headers={**H, "host": "localhost"}).status_code == 200)
 check("GET under evil host -> 421", c.get("/api/jobs", headers={"host": "evil.example"}).status_code == 421)
 check("GET under allowed name -> 200", c.get("/api/jobs", headers={"host": "split.example.org"}).status_code == 200)
 check("GET under IP -> 200", c.get("/api/jobs", headers={"host": "203.0.113.5:8790"}).status_code == 200)
@@ -40,6 +43,11 @@ s.update(jid, status="ready", lease=None)           # lease ran out
 a2 = c.post("/api/worker/next", headers=W).json()["job"]
 check("re-claim returns attempt 2", a2["attempt"] == 2)
 check("stale attempt-1 result -> 409", c.post(f"/api/worker/jobs/{jid}/result", headers=W, data={"attempt": 1, "saved_vocals": "x"}).status_code == 409)
+# Lead B (audit 2026-12-09): a stale worker that leaves the attempt out must be refused too
+for route, data in (("progress", {"stage": "s"}), ("result", {"saved_vocals": "x"}), ("fail", {"error": "e"})):
+    check(f"{route} without attempt refused", c.post(f"/api/worker/jobs/{jid}/{route}", headers=W, data=data).status_code in (409, 422)
+          and s.jobs[jid]["status"] == "splitting")
+check("input without attempt refused", c.get(f"/api/worker/jobs/{jid}/input", headers=W).status_code in (409, 422))
 check("bad device value ignored", c.post(f"/api/worker/jobs/{jid}/progress", headers=W, data={"attempt": 2, "stage": "s", "device": "<img>"}).status_code == 200 and s.jobs[jid]["device"] in (None, "gpu", "cpu"))
 check("current attempt-2 result -> 200", c.post(f"/api/worker/jobs/{jid}/result", headers=W, data={"attempt": 2, "saved_vocals": "Songs/a.mp3"}).status_code == 200)
 print("ALL PASS" if ok else "SOME FAILED")

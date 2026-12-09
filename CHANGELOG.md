@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- Built-in login. The first person to open the page creates the admin login (user name + password of at least
+  12 characters); everyone after that gets a sign-in page. "Sign out" on both pages signs out every browser.
+  `python splitarr.py reset-login` (in Docker: `docker exec splitarr python splitarr.py reset-login`) removes the
+  login, so the next visitor creates a new one. The login is kept in `/data/login.json` (no new settings).
+
+### Security
+- The web API had no authentication: the `X-Splitarr` header is only a CSRF guard, so any client on the network
+  that could reach the server (under an IP address or an allowed name) could list every song, add songs, upload
+  files, run songs again and remove them (which deletes their folder). Every page and `/api/*` route now needs the
+  login (password stored only as a PBKDF2-SHA256 hash, constant-time compares, HMAC-signed session cookie that is
+  HttpOnly, SameSite=Strict and Secure over HTTPS, 10 failed sign-ins per 15 minutes per address, sign-in forms
+  limited to 64 KB). The host check and the `X-Splitarr` header stay. Public on purpose: the sign-in page, its
+  style sheet and fonts, and `/api/status`, which now shows only the version unless signed in. `/api/worker/*`
+  keeps its worker token. Regression tests: `tests/test_login.py`.
+- Worker answers could skip the attempt fencing: progress, input, result and fail checked the attempt number only
+  when one was sent, so a late answer from a claim whose lease had run out could leave it out and still finish,
+  fail or delete the input of the current claim. The attempt number is now required on all four (the worker
+  always sends it). Regression test in `tests/test_security.py`.
+  Both found by a Codex read-only audit (2026-12-09), proven with failing tests before the fix.
+
 ## [0.3.1] - 2026-12-08
 
 ### Security

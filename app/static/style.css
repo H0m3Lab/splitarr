@@ -45,3 +45,9 @@ th{font:700 13px Montserrat,system-ui,sans-serif;text-align:left;color:var(--mut
 td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
 td a{color:var(--accent)}
 td .acts{display:flex;gap:6px;flex-wrap:wrap}
+/* sign-in page (login.html) */
+main.login{max-width:440px}
+.login form{flex-direction:column}
+.login label{display:flex;flex-direction:column;gap:4px;font:700 14px Montserrat,system-ui,sans-serif}
+.login input{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:17px "Playfair Display",Georgia,serif}
+.nav button.link{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer}
