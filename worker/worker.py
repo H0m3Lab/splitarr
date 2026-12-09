@@ -59,9 +59,22 @@ def gpu_free_mb() -> int:
         return 0
 
 
+# Environment for child processes (ffmpeg, nvidia-smi, separate.py): an allow-list, so nothing else set on the PC (other
+# apps' keys, the worker token) reaches programs that parse files from the internet (Claude audit 2026-12-09: it was a
+# deny-list of SPLITARR_* only). Windows system names + the GPU/model-cache names torch reads.
+CHILD_ENV_KEYS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME",
+                  "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+                  "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMW6432",
+                  "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "OS",
+                  "USERNAME", "COMPUTERNAME", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CACHE_HOME", "NVIDIA_VISIBLE_DEVICES",
+                  "NVIDIA_DRIVER_CAPABILITIES")
+CHILD_ENV_PREFIXES = ("CUDA_", "TORCH_", "PYTORCH_", "HF_")
+
+
 def child_env(cpu: bool = False) -> dict:
-    """Environment for child processes: never the worker token or server address."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SPLITARR_")}
+    """Environment for child processes: only CHILD_ENV_KEYS / CHILD_ENV_PREFIXES, never the worker token."""
+    env = {k: v for k, v in os.environ.items()
+           if (k.upper() in CHILD_ENV_KEYS or k.upper().startswith(CHILD_ENV_PREFIXES)) and not k.startswith("SPLITARR_")}
     if cpu:
         env["CUDA_VISIBLE_DEVICES"] = ""
     return env

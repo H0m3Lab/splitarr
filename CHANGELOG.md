@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-09
+
+### Security
+- The worker gave its child programs (ffmpeg, nvidia-smi, the separator) every environment variable except
+  `SPLITARR_*`, so other apps' keys set on the PC reached programs that parse files from the internet. It is now an
+  allow-list (system names plus `CUDA_*`, `TORCH_*`, `PYTORCH_*`, `HF_*`).
+- CI test packages are pinned (`httpx2`, `requests`). (Claude weekly audit 2026-12-09.)
+
 ## [0.4.1] - 2026-12-09
 
 ### Security

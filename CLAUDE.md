@@ -49,7 +49,7 @@ docs/                     security audit reports
 | Task | Command |
 |---|---|
 | Install (server deps) | `pip install -r requirements.txt` |
-| Test | `pip install httpx2 requests && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py` |
+| Test | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
 | Run locally | `cd app && SPLITARR_DATA=./data SPLITARR_WORKER_TOKEN=dev uvicorn splitarr:app --port 8790` |
 | Docker image | `docker build -t splitarr:local .` |

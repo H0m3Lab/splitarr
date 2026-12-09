@@ -11,6 +11,8 @@ def check(name, cond):
     global ok; ok &= bool(cond); print(("PASS" if cond else "FAIL"), name)
 env = w.child_env()
 check("child env has no worker token", "SPLITARR_WORKER_TOKEN" not in env and "secret-token" not in env.values())
+os.environ["OTHER_APP_API_KEY"] = "other-secret"   # Claude audit 2026-12-09: anything else on the PC stays out too
+check("child env is an allow-list", "OTHER_APP_API_KEY" not in w.child_env() and "PATH" in {k.upper() for k in w.child_env()})
 check("cpu child env hides GPU", w.child_env(True).get("CUDA_VISIBLE_DEVICES") == "")
 out = subprocess.run([sys.executable, "-c", "import os;print(os.environ.get('SPLITARR_WORKER_TOKEN'))"], env=w.child_env(), capture_output=True, text=True).stdout.strip()
 check("a real child process can't see the token", out == "None")

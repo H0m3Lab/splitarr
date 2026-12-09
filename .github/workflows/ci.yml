@@ -30,7 +30,8 @@ jobs:
         run: pipx run ruff==0.8.4 check --select E9,F63,F7,F82,F401,F841 --target-version py312 .
       - name: Security tests
         run: |
-          pip install -r requirements.txt httpx2 requests
+          # httpx2 = the HTTP client FastAPI's TestClient uses (pydantic/httpx2); pinned like every test dependency
+          pip install -r requirements.txt httpx2==2.18.1 requests==2.34.2
           python tests/test_login.py
           python tests/test_security.py
           python tests/test_worker.py
