@@ -18,30 +18,58 @@ if (-not (Test-Path "$root\venv\Scripts\python.exe")) {
   & 'C:\Program Files\Python312\python.exe' -m venv "$root\venv"
 }
 $py = "$root\venv\Scripts\python.exe"
+# Every package gets the exact version from worker-constraints.txt, so a new install equals the tested one.
+$pins = Join-Path $PSScriptRoot 'worker-constraints.txt'
+if (-not (Test-Path $pins)) { throw "worker-constraints.txt is missing next to setup-env.ps1" }
+function Invoke-Pip {
+  $ErrorActionPreference = 'Continue'   # pip writes warnings to stderr; only its exit code counts
+  & $py -m pip -q @args 2>&1 | Out-File -Append $log
+  if ($LASTEXITCODE) { throw "pip failed (exit code $LASTEXITCODE), see $log" }
+}
+# A download is used only when its SHA-256 is the expected one. It lands in data\, which only Administrators can
+# change, so nothing can swap it between the check and the unpacking.
+function Get-Checked($Url, $Sha256, $Name) {
+  $file = "$root\data\$Name"
+  Invoke-WebRequest -UseBasicParsing $Url -OutFile $file
+  $got = (Get-FileHash $file -Algorithm SHA256).Hash
+  if ($got -ne $Sha256) { Remove-Item $file; throw "$Name has the wrong checksum ($got), nothing was installed from it" }
+  $file
+}
 Log 'pip upgrade'
-& $py -m pip install -q --upgrade pip 2>&1 | Out-File -Append $log
+Invoke-Pip install -c $pins --upgrade pip
 Log 'torch cu128'
-& $py -m pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cu128 2>&1 | Out-File -Append $log
+# --no-deps: PyTorch's own index lacks some pinned versions of what torch needs; the next step gets those from PyPI
+Invoke-Pip install -c $pins --no-deps torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 Log 'audio-separator + web + yt-dlp'
-& $py -m pip install -q "audio-separator[gpu]" "yt-dlp[default]" fastapi "uvicorn[standard]" python-multipart audioread requests 2>&1 | Out-File -Append $log
+Invoke-Pip install -c $pins "audio-separator[gpu]" "yt-dlp[default]" fastapi "uvicorn[standard]" python-multipart audioread requests
 # audio-separator pulls the CPU-only torch from PyPI; put the CUDA build back
 Log 'torch cu128 (again, after audio-separator)'
-& $py -m pip install -q --force-reinstall --no-deps torch torchaudio --index-url https://download.pytorch.org/whl/cu128 2>&1 | Out-File -Append $log
+Invoke-Pip install -c $pins --force-reinstall --no-deps torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 # ffmpeg (own copy, independent of other apps)
 if (-not (Test-Path "$root\tools\ffmpeg.exe")) {
   Log 'ffmpeg download'
-  $z = "$env:TEMP\ffmpeg-ess.zip"
-  Invoke-WebRequest -UseBasicParsing https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile $z
-  $x = "$env:TEMP\ffmpeg-ess"; Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
+  $z = Get-Checked 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' `
+    'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd' 'ffmpeg.zip'
+  $x = "$root\data\ffmpeg"; Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue
   Expand-Archive $z $x
   Get-ChildItem $x -Recurse -Include ffmpeg.exe,ffprobe.exe | Copy-Item -Destination "$root\tools"
+  Remove-Item -Recurse -Force $x, $z
 }
 # deno = JS runtime yt-dlp needs for YouTube
 if (-not (Test-Path "$root\tools\deno.exe")) {
   Log 'deno download'
-  $z = "$env:TEMP\deno.zip"
-  Invoke-WebRequest -UseBasicParsing https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile $z
+  $z = Get-Checked 'https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip' `
+    'cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf' 'deno.zip'
   Expand-Archive -Force $z "$root\tools"
+  Remove-Item $z
 }
-Log ('torch check: ' + (& $py -c "import torch;print(torch.__version__, torch.cuda.is_available())"))
+$ErrorActionPreference = 'Continue'   # python's warnings go to stderr
+$torch = (& $py -c "import torch;print(torch.__version__, torch.cuda.is_available())" 2>$null) | Select-Object -Last 1
+if ($LASTEXITCODE) {
+  Log 'torch check: PyTorch does not load'
+  Write-Error ('PyTorch does not load. Usually Microsoft Visual C++ Redistributable (x64) is missing: install it from ' +
+    'https://aka.ms/vs/17/release/vc_redist.x64.exe and run this script again.')
+  exit 1
+}
+Log "torch check: $torch"
 Log 'DONE'

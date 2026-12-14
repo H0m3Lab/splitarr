@@ -37,8 +37,12 @@ name listed in `SPLITARR_ALLOWED_HOSTS`. Open it right away: the first visitor c
 
 ### GPU worker (Windows, as admin)
 
+Needs an NVIDIA card with a current driver, Python 3.12 for all users (`C:\Program Files\Python312`) and the
+Microsoft Visual C++ Redistributable (x64).
+
 1. `deploy\setup-env.ps1`: locks `C:\Splitarr` (only Administrators + SYSTEM may change it, see
-   `deploy\lock-folder.ps1`), then venv, CUDA torch, audio-separator, ffmpeg, deno. Keep `lock-folder.ps1` next to it.
+   `deploy\lock-folder.ps1`), then venv, CUDA torch, audio-separator, ffmpeg, deno. Keep `lock-folder.ps1` and
+   `worker-constraints.txt` next to it. Every package and download has a fixed version.
 2. Copy `worker\` to `C:\Splitarr\worker`, and `deploy\serve-worker.cmd` + `deploy\restart.ps1` to `C:\Splitarr\`.
 3. Copy `deploy\worker.env.example` to `C:\Splitarr\worker.env`: server URL, the same token, and optionally
    `SPLITARR_SAVE_DIR` (default `C:\MyDrive\Songs`).
@@ -63,7 +67,7 @@ Python processes). The model downloads itself on the first song.
 | SPLITARR_MAX_MINUTES | 30 | SPLITARR_GPU_MIN_FREE_MB | 4000 |
 | SPLITARR_MAX_UPLOAD_MB | 300 | SPLITARR_GPU_WAIT_SECONDS | 180 |
 | SPLITARR_MAX_ACTIVE | 25 | SPLITARR_SPLIT_TIMEOUT | 10800 |
-| SPLITARR_FFMPEG_TIMEOUT | 900 | | |
+| SPLITARR_FFMPEG_TIMEOUT | 900 | SPLITARR_KEEP_FAILED_DAYS | 7 (0 = for ever) |
 | SPLITARR_LEASE_SECONDS | 2700 | | |
 | SPLITARR_KEEP_DAYS | 365 | | |
 | SPLITARR_TRUSTED_PROXIES | (none) | | |
@@ -102,12 +106,27 @@ Audit reports are in `docs/`. Tests: `python tests/test_login.py`, `python tests
   and create the login again.
 - **"Unknown host name"**: add the name you open the page under to `SPLITARR_ALLOWED_HOSTS`.
 - **"Only YouTube links can be split"**: the link's site is not in `SPLITARR_ALLOWED_SITES`.
-- **YouTube downloads fail**: rebuild the server image so it gets the newest yt-dlp:
-  `docker compose build --pull && docker compose up -d`.
+- **YouTube downloads fail**: YouTube changed and yt-dlp needs an update. Install the newest Splitarr release, or
+  update yt-dlp yourself: see "Updating the pinned versions".
 - **Songs stay "Waiting for <PC>"**: the worker PC is off or asleep; otherwise read `C:\Splitarr\worker.log`.
 - **A song failed**: the History page shows the error; the details are in
-  `C:\Splitarr\work\<id>\separate.log` on the worker (kept only for failed songs).
+  `C:\Splitarr\work\<id>\separate.log` on the worker (kept only for failed songs, for
+  `SPLITARR_KEEP_FAILED_DAYS`).
 - **Worker exits at once**: `SPLITARR_URL` must start with `https://` and the token must be set.
+
+## Updating the pinned versions
+
+Server packages are fixed in `requirements.txt` (version + checksum), so a rebuild never pulls in something new by
+itself. To get the newest yt-dlp, run this next to the Dockerfile and rebuild with `docker compose up -d --build`:
+
+```sh
+docker run --rm -v "$PWD:/w" -w /w python:3.12-slim sh -c "pip install -q uv && uv pip compile --universal \
+  --python-version 3.12 --generate-hashes -P yt-dlp -P yt-dlp-ejs requirements.in -o requirements.txt"
+```
+
+Use `--upgrade` in place of the two `-P` options to update everything. The base images are fixed by digest in the
+`Dockerfile` (`docker buildx imagetools inspect python:3.12-slim` shows the current one); take the new one now and
+then for system security fixes. The worker's versions are in `deploy/worker-constraints.txt`.
 
 ## Releases and contributing
 

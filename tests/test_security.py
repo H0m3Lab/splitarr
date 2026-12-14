@@ -60,11 +60,49 @@ try:
     s.prep(gone); check("prep() of a job deleted meanwhile returns quietly", True)
 except Exception as e:
     check(f"prep() of a job deleted meanwhile returns quietly ({e!r})", False)
+# Codex audit 2026-12-13: without the worker token nothing of a worker request's body is read (it was parsed first)
+import asyncio
+def raw(path, headers, body=b"", method="POST"):
+    """One request straight into the app: (status, how often the app asked for the body)."""
+    sent, reads = [], []
+    async def receive():
+        reads.append(1)
+        return {"type": "http.request", "body": body, "more_body": False}
+    async def send(m):
+        sent.append(m)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "client": ("192.0.2.7", 1), "server": ("x", 80),
+             "headers": [(b"host", b"split.example.org"), (b"content-type", b"application/x-www-form-urlencoded")]
+                        + [(k.encode(), str(v).encode()) for k, v in headers.items()]}
+    asyncio.run(s.app(scope, receive, send))
+    return next(m["status"] for m in sent if m["type"] == "http.response.start"), len(reads)
+for route in ("progress", "result", "fail"):
+    for tok in ({}, {"x-worker-token": "nope"}):
+        got = raw(f"/api/worker/jobs/{jid}/{route}", {**tok, "content-length": 200 << 20})
+        check(f"{route} without a valid token -> 401 before the body is read {tok}", got == (401, 0))
+check("worker request over 64 KB -> 413 before the body is read",
+      raw(f"/api/worker/jobs/{jid}/fail", {"x-worker-token": "testtoken", "content-length": 70_000}) == (413, 0))
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "deploy")
 lock_ps = open(os.path.join(here, "lock-folder.ps1"), encoding="utf-8").read()
 setup_ps = open(os.path.join(here, "setup-env.ps1"), encoding="utf-8").read()
 check("installer takes ownership of the folder", "takeown /A /R" in lock_ps and "SetOwner(" in lock_ps)
 check("installer starts over in a folder it did not lock", "AreAccessRulesProtected" in setup_ps
       and setup_ps.index("Remove-Item -Recurse -Force $root") < setup_ps.index("venv\\Scripts\\python.exe"))
+# 0.4.3: every download is fixed to a version (and a checksum where the source allows it)
+import re
+top = os.path.join(here, "..")
+docker = open(os.path.join(top, "Dockerfile"), encoding="utf-8").read()
+check("every base image is pinned by digest", all("@sha256:" in x for x in re.findall(r"(?:FROM |--from=)(\S+)", docker)))
+check("the image installs only hash-checked packages", "--require-hashes" in docker)
+reqs = re.split(r"\n(?=[a-z])", open(os.path.join(top, "requirements.txt"), encoding="utf-8").read())
+check("requirements.txt: every package has a version and a hash",
+      all("==" in r and "--hash=sha256:" in r for r in reqs if re.match(r"[a-z]", r)) and len(reqs) > 10)
+pins = [x for x in open(os.path.join(here, "worker-constraints.txt"), encoding="utf-8").read().splitlines() if x and x[0] != "#"]
+check("worker constraints: exact versions only", len(pins) > 40 and all(re.fullmatch(r"[A-Za-z0-9_.-]+==[0-9][\w.]*", x) for x in pins))
+check("worker setup: every pip install uses the pinned versions",
+      all("-c $pins" in x for x in setup_ps.splitlines() if "Invoke-Pip install" in x) and "-m pip install" not in setup_ps)
+check("worker setup: downloads only through the checksum check, nothing called latest",
+      setup_ps.count("Invoke-WebRequest") == 1 and "Get-FileHash" in setup_ps and "latest" not in setup_ps.lower())
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

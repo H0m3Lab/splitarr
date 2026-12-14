@@ -33,7 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -261,7 +261,7 @@ COOKIE = "splitarr_session"
 USER_RE = re.compile(r"[A-Za-z0-9._@-]{1,64}")
 MIN_PW = 12
 MAX_FAILS, FAIL_WINDOW = 10, 900
-MAX_LOGIN_BODY = 64 * 1024
+MAX_SMALL_BODY = 64 * 1024  # sign-in and worker requests
 fails: dict[str, tuple[int, float]] = {}  # client address -> (sign-in attempts, time of the first one)
 fails_lock = threading.Lock()
 
@@ -441,11 +441,17 @@ async def guard(request: Request, call_next):
        that this app never allows (CSRF);
     3. size limits (uploads; 64 KB for the sign-in forms);
     4. the login: everything except the few public paths needs a valid session cookie.
-    The worker API skips 1, 2 and 4: it has its own token, checked in each worker route."""
+    The worker API skips 1, 2 and 4: it has its own token, checked here first (so nobody else can make the server
+    read a body) and again in each worker route. Its requests are short forms: at most 64 KB."""
     path = request.url.path
     request.state.signed_in = False
     worker = path.startswith("/api/worker/")
-    if not worker:
+    if worker:
+        try:
+            worker_auth(request.headers.get("x-worker-token"))
+        except HTTPException as e:
+            return JSONResponse({"detail": e.detail}, status_code=e.status_code)
+    else:
         if not host_ok(request.headers.get("host", "")):
             return JSONResponse({"detail": "Unknown host name. Add it to SPLITARR_ALLOWED_HOSTS."}, status_code=421)
         if request.method not in ("GET", "HEAD") and request.headers.get("x-splitarr") != "1":
@@ -454,7 +460,7 @@ async def guard(request: Request, call_next):
     # 300 MB login body took 600 MB of memory, 2026-12-09). Browsers and the worker always send Content-Length.
     if "transfer-encoding" in request.headers:
         return JSONResponse({"detail": "Send a Content-Length (chunked bodies are not accepted)."}, status_code=411)
-    limit = MAX_LOGIN_BODY if path in ("/api/login", "/api/setup") else (MAX_UPLOAD_MB + 5) << 20
+    limit = MAX_SMALL_BODY if worker or path in ("/api/login", "/api/setup") else (MAX_UPLOAD_MB + 5) << 20
     try:
         too_big = int(request.headers.get("content-length") or 0) > limit
     except ValueError:

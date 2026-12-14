@@ -33,6 +33,7 @@ GPU_WAIT_SECONDS = int(os.environ.get("SPLITARR_GPU_WAIT_SECONDS", "180"))
 SAVE_DIR = Path(os.environ.get("SPLITARR_SAVE_DIR", r"C:\MyDrive\Songs"))
 SPLIT_TIMEOUT = int(os.environ.get("SPLITARR_SPLIT_TIMEOUT", "10800"))
 HEARTBEAT_SECONDS = 300
+KEEP_FAILED_DAYS = int(os.environ.get("SPLITARR_KEEP_FAILED_DAYS", "7"))  # 0 = keep for ever
 FFMPEG = str(ROOT / "tools" / "ffmpeg.exe")
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
 JOB_ID = re.compile(r"^[a-f0-9]{12}$")
@@ -67,8 +68,8 @@ CHILD_ENV_KEYS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COM
                   "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMW6432",
                   "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "OS",
                   "USERNAME", "COMPUTERNAME", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CACHE_HOME", "NVIDIA_VISIBLE_DEVICES",
-                  "NVIDIA_DRIVER_CAPABILITIES")
-CHILD_ENV_PREFIXES = ("CUDA_", "TORCH_", "PYTORCH_", "HF_")
+                  "NVIDIA_DRIVER_CAPABILITIES", "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE")  # no HF_ prefix: HF_TOKEN
+CHILD_ENV_PREFIXES = ("CUDA_", "TORCH_", "PYTORCH_")
 
 
 def child_env(cpu: bool = False) -> dict:
@@ -206,6 +207,21 @@ def run_job(job: dict) -> None:
             pass
 
 
+def clean_work() -> None:
+    """Remove the work folders of songs that failed more than KEEP_FAILED_DAYS ago (they hold the whole song as
+    WAV). Runs only between songs, and only touches real folders named like a job."""
+    if KEEP_FAILED_DAYS <= 0:
+        return
+    for d in WORK.iterdir():
+        try:
+            if JOB_ID.match(d.name) and d.is_dir() and not d.is_symlink() and not d.is_junction() \
+                    and time.time() - d.stat().st_mtime > KEEP_FAILED_DAYS * 86400:
+                shutil.rmtree(d)
+                log(f"removed the work folder of failed song {d.name}")
+        except OSError as e:  # e.g. a file open in a player: next time
+            log(f"could not remove {d}: {e}")
+
+
 def main() -> None:
     if not URL.startswith("https://") or not TOKEN:
         sys.exit("SPLITARR_URL must be an https:// address and SPLITARR_WORKER_TOKEN must be set (worker.env).")
@@ -213,8 +229,12 @@ def main() -> None:
     MODELS.mkdir(parents=True, exist_ok=True)
     log(f"Splitarr worker on {socket.gethostname()} -> {URL}")
     backoff = 5
+    next_clean = 0.0
     while True:
         try:
+            if time.time() >= next_clean:
+                next_clean = time.time() + 86400
+                clean_work()
             r = api("POST", "/api/worker/next", timeout=30)
             r.raise_for_status()
             job = r.json().get("job")

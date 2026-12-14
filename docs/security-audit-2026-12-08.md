@@ -40,7 +40,9 @@ After deploying, the same requests against the running app gave 400 / 403 / 401 
 
 ### Outcome per Codex finding
 - Fixed: SSRF (High), unauthenticated/CSRF/rebinding (High, mitigated by host + header guard; no login by design, documented), unbounded work + timeouts (High), worker https/redirects (Medium), child env (Medium), lease fencing + heartbeat + loop isolation (Medium), worker-side validation + no-clobber publish (Medium), forwarded headers (Medium), device-string XSS (Medium), non-ASCII token (Low), worker `requests` dependency (Low), docstrings.
-- Open, tracked: dependency/image/model pinning (Medium), restart.ps1 PID-reuse window (Medium, low risk: one-shot admin script), per-user quotas (no users), retention of failed worker scratch folders (Low).
+- Done in 0.4.3: dependency/image/download pinning (the model file is checked by audio-separator itself), restart.ps1
+  checks start times and holds the process handle, failed worker scratch folders are removed after 7 days.
+- Was open at the time: dependency/image/model pinning (Medium), restart.ps1 PID-reuse window (Medium, low risk: one-shot admin script), per-user quotas (no users), retention of failed worker scratch folders (Low).
 
 ## Checked and clean
 

@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-14
+
+### Security
+- Worker API: the progress, result and failure requests were read in full (up to 305 MB) before the worker token was
+  checked. The token is now checked first, and these requests may be at most 64 KB. (Codex weekly audit 2026-12-13.)
+- Worker: `HF_TOKEN`, if set on the PC, was handed to the child programs. Only `HF_HOME`, `HF_HUB_CACHE` and
+  `HF_HUB_OFFLINE` are now.
+- Downloads have fixed versions: server packages by checksum (`requirements.txt`, made from `requirements.in`),
+  base images by digest, worker packages by version (`deploy/worker-constraints.txt`), ffmpeg and deno by version and
+  SHA-256. `setup-env.ps1` stops when a download or a pip step fails. (The server's ffmpeg still comes from Debian.)
+- `restart.ps1` checks a process's start time and holds on to it before stopping it, and ignores processes that only
+  carry the number of an old parent, so it can't stop another program that got a reused process number. It no longer
+  starts a second worker when the old one could not be stopped.
+
+### Added
+- The worker removes the work folders of failed songs after `SPLITARR_KEEP_FAILED_DAYS` (default 7, 0 = never); they
+  hold the whole song and were kept for ever.
+
+### Fixed
+- `setup-env.ps1` said "DONE" when PyTorch could not load (Visual C++ Redistributable missing on a clean Windows). It
+  now stops and says what to install.
+
+### Changed
+- Rebuilding the image no longer brings a newer yt-dlp by itself. README, "Updating the pinned versions", has the
+  command for when YouTube changes.
+
 ## [0.4.2] - 2026-12-09
 
 ### Security
@@ -105,6 +131,10 @@ Full audit before the first public release (Claude + an independent Codex pass),
 - Files are copied into the synced folder under a temporary name and renamed, so a sync client never sees
   half a file (also when the save folder is on another drive).
 
-[Unreleased]: https://github.com/H0m3Lab/splitarr/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/H0m3Lab/splitarr/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/H0m3Lab/splitarr/compare/v0.4.2...v0.4.3
+[0.4.2]: https://github.com/H0m3Lab/splitarr/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/H0m3Lab/splitarr/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/H0m3Lab/splitarr/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/H0m3Lab/splitarr/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/H0m3Lab/splitarr/releases/tag/v0.3.0

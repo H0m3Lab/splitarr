@@ -30,7 +30,8 @@ jobs:
       - name: Security tests
         run: |
           # httpx2 = the HTTP client FastAPI's TestClient uses (pydantic/httpx2); pinned like every test dependency
-          pip install -r requirements.txt httpx2==2.18.1 requests==2.34.2
+          pip install --require-hashes -r requirements.txt
+          pip install httpx2==2.18.1 requests==2.34.2
           python tests/test_login.py
           python tests/test_security.py
           python tests/test_worker.py

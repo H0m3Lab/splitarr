@@ -40,6 +40,8 @@ deploy/install-task.ps1   worker PC: boot task + token file ACL
 deploy/lock-folder.ps1    worker PC: folder ACL (admins change, worker writes work/models/log only)
 deploy/serve-worker.cmd   started by the task; reads C:\Splitarr\worker.env
 deploy/restart.ps1        restart the worker (only Splitarr's own processes)
+deploy/worker-constraints.txt  exact package versions for the worker PC
+requirements.in / .txt    server packages / the same locked with versions + hashes (README: how to update)
 tests/                    test_login.py + test_security.py (server), test_worker.py (worker)
 docs/                     security audit reports
 ```
@@ -48,7 +50,7 @@ docs/                     security audit reports
 
 | Task | Command |
 |---|---|
-| Install (server deps) | `pip install -r requirements.txt` |
+| Install (server deps) | `pip install --require-hashes -r requirements.txt` |
 | Test | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
 | Run locally | `cd app && SPLITARR_DATA=./data SPLITARR_WORKER_TOKEN=dev uvicorn splitarr:app --port 8790` |
@@ -67,7 +69,10 @@ CHANGELOG line.
 - Plain-language user messages; every failure of a song ends in `failed` with a readable error.
 - Each queue loop catches everything per job; one bad song never stops a thread.
 - Child processes get `child_env()` (no `SPLITARR_*` values) and a timeout.
-- Keep dependencies few; ask before adding one.
+- Keep dependencies few; ask before adding one. Every download is pinned: server packages by hash, base images by
+  digest, worker packages by version, ffmpeg/deno by version + SHA-256. The model file is checked by
+  audio-separator itself (SHA-256 list in its package; 0.49.1 checks existing files too).
+- The worker removes work folders of failed songs after `SPLITARR_KEEP_FAILED_DAYS` (`clean_work`).
 
 ## Data safety (do not break)
 
@@ -88,8 +93,8 @@ CHANGELOG line.
 - Routes: public (host check, header on POST): GET `/login`, `/setup`, `/style.css`, `/fonts/*`, `/api/status`
   (version only unless signed in), POST `/api/setup` (only while no login exists), `/api/login`. Login + host +
   header: every page, GET `/api/jobs`, POST `/api/jobs`, `/api/upload`, `/api/jobs/{id}/rerun`, `/api/logout`,
-  DELETE `/api/jobs/{id}`. `/api/worker/*`: worker token (constant-time compare) + required attempt number
-  (fencing). No `/docs` or `/openapi.json`.
+  DELETE `/api/jobs/{id}`. `/api/worker/*`: worker token (constant-time compare, in the guard before any body is
+  read, max 64 KB) + required attempt number (fencing). No `/docs` or `/openapi.json`.
 - Never hardcode credentials or private values (real IPs, host names, domains, keys, names). Use
   placeholders like `example.com` / `192.0.2.10` in code, tests, and docs.
 
