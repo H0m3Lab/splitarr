@@ -51,3 +51,5 @@ main.login{max-width:440px}
 .login label{display:flex;flex-direction:column;gap:4px;font:700 14px Montserrat,system-ui,sans-serif}
 .login input{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:17px "Playfair Display",Georgia,serif}
 .nav button.link{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer}
+
+h1 .logo { display: inline-block; vertical-align: -8px; margin-right: 12px; border-radius: 9px; }

@@ -33,7 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -409,7 +409,8 @@ def scheme(request: Request) -> str:
 
 
 def is_public(path: str) -> bool:
-    return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css") \
+    return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css",
+                    "/logo.svg", "/apple-touch-icon.png") \
         or path.startswith("/fonts/")
 
 

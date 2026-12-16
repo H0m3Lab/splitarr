@@ -1,3 +1,5 @@
+<p align="center"><img src="app/static/logo.svg" alt="Splitarr logo" width="120"></p>
+
 # Splitarr
 
 Paste a YouTube link (or upload a song) and get **Voice** and **Instrumental** as two files, saved into a

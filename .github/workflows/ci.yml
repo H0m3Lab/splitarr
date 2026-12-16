@@ -35,6 +35,7 @@ jobs:
           python tests/test_login.py
           python tests/test_security.py
           python tests/test_worker.py
+          python tests/test_logo.py
 
   docker:
     name: Docker build
