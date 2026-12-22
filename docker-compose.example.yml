@@ -11,6 +11,7 @@ services:
       SPLITARR_ALLOWED_HOSTS: split.example.org   # names you open the page under (IPs + localhost always work)
       # SPLITARR_TRUSTED_PROXIES: 192.0.2.10   # only behind an https reverse proxy: its address (see README)
     volumes:
+      # history and the login; must be writable for 99:100
       - ./data:/data
     networks: [apps]
 networks:

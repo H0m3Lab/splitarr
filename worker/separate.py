@@ -2,7 +2,11 @@
 
 Runs in its own process so the GPU memory is freed as soon as the job ends,
 and so the server can choose GPU or CPU per job (CUDA_VISIBLE_DEVICES).
-Prints one JSON line {"vocals": path, "instrumental": path, "device": ...}.
+Prints one JSON line {"vocals": path, "instrumental": path, "device": ...}
+or, when the model did not give the two expected files, {"error": ...} and exit code 2.
+
+Started only by worker.py (split), which reads the last line of stdout. Writes WAV files into --outdir; a model that is
+missing in --models-dir is downloaded there by audio-separator.
 """
 import argparse
 import json
@@ -18,6 +22,7 @@ def main() -> int:
     ap.add_argument("--models-dir", required=True)
     a = ap.parse_args()
 
+    # imported here, not at the top: loading them takes seconds, and wrong arguments should fail at once
     import torch
     from audio_separator.separator import Separator
 
@@ -28,6 +33,7 @@ def main() -> int:
     sep.load_model(model_filename=a.model)
     files = [out / Path(f).name for f in sep.separate(a.input)]
 
+    # The model names its files "<song>_(Vocals)_..." and "(Instrumental)" or "(Other)": sort them by that.
     result = {"device": device}
     for f in files:
         name = f.name.lower()

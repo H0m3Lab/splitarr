@@ -1,4 +1,6 @@
-# Splitarr: one-time environment setup on the GPU PC (idempotent)
+# Splitarr: one-time environment setup on the GPU PC (idempotent). Run as admin from this deploy folder.
+# Creates C:\Splitarr, locks it (lock-folder.ps1), and installs Python packages, ffmpeg and deno from the internet.
+# Afterwards: copy the worker files, write worker.env, run install-task.ps1 (README).
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Splitarr'
 # A folder an earlier run did not lock (owner not Administrators/SYSTEM, or rules not protected) may hold planted
@@ -11,6 +13,7 @@ if (Test-Path $root) {
 New-Item -ItemType Directory -Force $root, "$root\app", "$root\models", "$root\data", "$root\tools" | Out-Null
 # Lock the folder before anything runnable lands in it (see lock-folder.ps1).
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root $root
+# --- Python environment
 $log = "$root\setup.log"
 function Log($m) { "$(Get-Date -Format s) $m" | Tee-Object -FilePath $log -Append }
 if (-not (Test-Path "$root\venv\Scripts\python.exe")) {
@@ -35,6 +38,7 @@ function Get-Checked($Url, $Sha256, $Name) {
   if ($got -ne $Sha256) { Remove-Item $file; throw "$Name has the wrong checksum ($got), nothing was installed from it" }
   $file
 }
+# --- Packages
 Log 'pip upgrade'
 Invoke-Pip install -c $pins --upgrade pip
 Log 'torch cu128'
@@ -45,6 +49,7 @@ Invoke-Pip install -c $pins "audio-separator[gpu]" "yt-dlp[default]" fastapi "uv
 # audio-separator pulls the CPU-only torch from PyPI; put the CUDA build back
 Log 'torch cu128 (again, after audio-separator)'
 Invoke-Pip install -c $pins --force-reinstall --no-deps torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+# --- Programs
 # ffmpeg (own copy, independent of other apps)
 if (-not (Test-Path "$root\tools\ffmpeg.exe")) {
   Log 'ffmpeg download'
@@ -63,6 +68,7 @@ if (-not (Test-Path "$root\tools\deno.exe")) {
   Expand-Archive -Force $z "$root\tools"
   Remove-Item $z
 }
+# --- Check: PyTorch loads and sees the graphics card. A failure here means the worker would not work.
 $ErrorActionPreference = 'Continue'   # python's warnings go to stderr
 $torch = (& $py -c "import torch;print(torch.__version__, torch.cuda.is_available())" 2>$null) | Select-Object -Last 1
 if ($LASTEXITCODE) {

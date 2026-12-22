@@ -6,6 +6,10 @@ Runs at boot on the GPU PC. Settings (environment, set in serve-worker.cmd / wor
   SPLITARR_SAVE_DIR       where finished tracks go, e.g. C:\MyDrive\Songs (the MyDrive app syncs them)
   SPLITARR_MODEL, SPLITARR_GPU_MIN_FREE_MB, SPLITARR_GPU_WAIT_SECONDS, SPLITARR_SPLIT_TIMEOUT
 Only outgoing connections; nothing listens on this PC.
+
+Started by serve-worker.cmd (boot task). Reads and writes: work\<job id> (temporary), models\, SPLITARR_SAVE_DIR.
+Runs: separate.py (the split), ffmpeg.exe, nvidia-smi. Not trusted: the songs, and the server's answers as far as they
+name files on this PC (id, title and format are checked in run_job).
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from pathlib import Path
 
 import requests
 
+# --- Settings
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SPLITARR_ROOT", HERE.parent))
 WORK = ROOT / "work"
@@ -35,22 +40,27 @@ SPLIT_TIMEOUT = int(os.environ.get("SPLITARR_SPLIT_TIMEOUT", "10800"))
 HEARTBEAT_SECONDS = 300
 KEEP_FAILED_DAYS = int(os.environ.get("SPLITARR_KEEP_FAILED_DAYS", "7"))  # 0 = keep for ever
 FFMPEG = str(ROOT / "tools" / "ffmpeg.exe")
+# Same formats as the server (app/splitarr.py).
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
+# Job ids become folder names and titles become file names, so both are checked here again.
 JOB_ID = re.compile(r"^[a-f0-9]{12}$")
 BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 H = {"X-Worker-Token": TOKEN, "X-Worker-Device": socket.gethostname()}
 
 
+# --- Small helpers
 def log(msg: str) -> None:
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
 def api(method: str, path: str, **kw) -> requests.Response:
-    """Every call carries the token: HTTPS only, and never follow a redirect somewhere else."""
+    """Every call carries the token: HTTPS only (checked in main), and never follow a redirect somewhere else
+    (untested)."""
     kw.setdefault("timeout", 60)
     return requests.request(method, f"{URL}{path}", headers=H, allow_redirects=False, **kw)
 
 
+# Free graphics memory in MB. 0 when nvidia-smi fails, which sends the song to the processor in the end.
 def gpu_free_mb() -> int:
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
@@ -73,7 +83,9 @@ CHILD_ENV_PREFIXES = ("CUDA_", "TORCH_", "PYTORCH_")
 
 
 def child_env(cpu: bool = False) -> dict:
-    """Environment for child processes: only CHILD_ENV_KEYS / CHILD_ENV_PREFIXES, never the worker token."""
+    """Environment for child processes: only CHILD_ENV_KEYS / CHILD_ENV_PREFIXES, never the worker token.
+    cpu=True hides the graphics card. Proven: tests/test_worker.py "child env is an allow-list" and
+    "a real child process can't see the token"."""
     env = {k: v for k, v in os.environ.items()
            if (k.upper() in CHILD_ENV_KEYS or k.upper().startswith(CHILD_ENV_PREFIXES)) and not k.startswith("SPLITARR_")}
     if cpu:
@@ -94,6 +106,7 @@ def progress(job: dict, stage: str, device: str = "") -> bool:
     return True
 
 
+# Other programs share the graphics card: wait up to GPU_WAIT_SECONDS for free memory, then use the processor.
 def pick_device(job: dict) -> str:
     deadline = time.time() + GPU_WAIT_SECONDS
     while gpu_free_mb() < GPU_MIN_FREE_MB:
@@ -104,6 +117,8 @@ def pick_device(job: dict) -> str:
     return "gpu"
 
 
+# --- Splitting and saving
+# WAV from the splitter -> the format the user asked for. Raises when ffmpeg fails.
 def convert(stem: str, dest: Path, fmt: str) -> None:
     subprocess.run([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file", "-i", stem,
                     *FORMATS[fmt], str(dest)], check=True, capture_output=True, timeout=900, env=child_env())
@@ -111,7 +126,8 @@ def convert(stem: str, dest: Path, fmt: str) -> None:
 
 def place(src: Path) -> Path:
     """Put a finished file into the save folder. Never overwrites (adds (2), (3)...), and the synced
-    folder never sees a half-written file: it is copied under a temporary name first, then renamed."""
+    folder never sees a half-written file: it is copied under a temporary name first, then renamed.
+    Proven: tests/test_worker.py "place never overwrites"."""
     SAVE_DIR.mkdir(parents=True, exist_ok=True)
     for n in range(1, 100):
         dest = SAVE_DIR / (src.name if n == 1 else f"{src.stem} ({n}){src.suffix}")
@@ -132,6 +148,7 @@ def place(src: Path) -> Path:
 def split(job: dict, d: Path, device: str) -> dict:
     """Run separate.py with a time limit, renewing the lease while it works."""
     log_file = (d / "separate.log").open("w", encoding="utf-8", errors="replace")
+    # to files, not pipes: a full pipe would block the child, and the log stays for a failed song
     out_file = (d / "separate.out").open("w", encoding="utf-8", errors="replace")
     p = subprocess.Popen([sys.executable, str(HERE / "separate.py"), "--input", str(d / "input.wav"),
                           "--outdir", str(d / "stems"), "--model", MODEL, "--models-dir", str(MODELS)],
@@ -155,6 +172,7 @@ def split(job: dict, d: Path, device: str) -> dict:
         out_file.close()
     out = (d / "separate.out").read_text(encoding="utf-8", errors="replace")
     try:
+        # the last line is the answer; libraries may print other lines before it
         res = json.loads((out.strip().splitlines() or ["{}"])[-1])
     except ValueError:
         res = {}
@@ -164,6 +182,7 @@ def split(job: dict, d: Path, device: str) -> dict:
     return res
 
 
+# --- One song from claim to report. Every error ends in a fail report; the server's lease covers the rest.
 def run_job(job: dict) -> None:
     jid, fmt = str(job.get("id")), job.get("format", "mp3")
     # the server is trusted (token), but its answers still name files on this PC: check them
@@ -186,6 +205,7 @@ def run_job(job: dict) -> None:
         progress(job, "Splitting vocals" + (" (GPU busy, using CPU: slower)" if device == "cpu" else ""), device)
         res = split(job, d, device)
         dev = res.get("device", device)
+        # last check before anything lands in the save folder: a song handed to someone else must not be saved twice
         if not progress(job, "Saving to MyDrive", dev):
             raise RuntimeError("the server gave this song to someone else")
         out = {}
@@ -209,7 +229,9 @@ def run_job(job: dict) -> None:
 
 def clean_work() -> None:
     """Remove the work folders of songs that failed more than KEEP_FAILED_DAYS ago (they hold the whole song as
-    WAV). Runs only between songs, and only touches real folders named like a job."""
+    WAV). Runs only between songs, and only touches real folders named like a job.
+    Proven: tests/test_worker.py "newer failed song folder, other folders and files stay" and
+    "a link in the work folder never leads the cleanup outside"."""
     if KEEP_FAILED_DAYS <= 0:
         return
     for d in WORK.iterdir():
@@ -222,6 +244,9 @@ def clean_work() -> None:
             log(f"could not remove {d}: {e}")
 
 
+# --- Main loop: ask for a song every 5 seconds, wait longer (up to 2 minutes) while the server can't be reached.
+# Refuses to start with a plain http address: the token would travel readable.
+# Proven: tests/test_worker.py "plain http server address refused".
 def main() -> None:
     if not URL.startswith("https://") or not TOKEN:
         sys.exit("SPLITARR_URL must be an https:// address and SPLITARR_WORKER_TOKEN must be set (worker.env).")

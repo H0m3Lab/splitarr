@@ -10,6 +10,8 @@ if (-not (Test-Path 'C:\Splitarr\worker.env')) { throw 'Create C:\Splitarr\worke
 icacls 'C:\Splitarr\worker.env' /inheritance:r /grant:r "${account}:F" 'SYSTEM:F' 'Administrators:F' | Out-Null
 # the worker account may write only where the worker writes (work\, models\, worker.log)
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root 'C:\Splitarr' -Account $account
+# --- The boot task: no time limit, up to 3 restarts a minute apart, and no admin rights for the worker.
+# S4U = it runs without anyone signed in and without a stored password.
 $act  = New-ScheduledTaskAction -Execute 'C:\Splitarr\serve-worker.cmd'
 $trig = New-ScheduledTaskTrigger -AtStartup
 $prin = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Limited

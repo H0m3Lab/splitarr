@@ -7,6 +7,13 @@ polls this server (worker/worker.py). Flow of one song:
   splitting -> a worker claimed it (lease; back to ready if the worker vanishes)
   done      -> the worker converted and saved the two files into its synced folder (only the paths come back)
   failed
+
+How it fits together
+  Called by: browsers (web page + JSON API) and the GPU worker (/api/worker/*). uvicorn runs this file.
+  Reads and writes: only /data (jobs/<id>/job.json, the song while it is being prepared, login.json).
+  Talks to: YouTube, through yt-dlp.
+  Runs: ffmpeg (decode); yt-dlp itself starts deno for YouTube's JavaScript, and ffmpeg for some formats.
+  Not trusted: everything a browser sends, uploaded files, and all that comes from YouTube (titles, audio).
 """
 from __future__ import annotations
 
@@ -33,6 +40,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+# --- Settings: read from the environment once, at start. README has the table.
 VERSION = "0.4.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
@@ -54,10 +62,15 @@ ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("SPLITARR_ALLOWED_HOS
 # Reverse proxies (IPs or networks, comma-separated) whose X-Forwarded-Proto header is believed. Default none:
 # any client can send that header, so from anyone else it is ignored. Parsed by parse_networks() below.
 TRUSTED_PROXIES_RAW = os.environ.get("SPLITARR_TRUSTED_PROXIES", "")
+# Output format -> ffmpeg options. The keys are also the only formats a job may ask for. worker.py has its own copy.
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
+# Job ids are made here (12 hex digits) and used as folder names, so anything else is refused.
 JOB_ID = re.compile(r"^[a-f0-9]{12}$")
+# Bracketed video noise cut from titles, such as "(Official Video)" or "[Lyrics]".
 NOISE = re.compile(r"\s*[\(\[][^\)\]]*\b(official|lyrics?|lyric video|audio|video|visuali[sz]er|hd|4k|mv)\b[^\)\]]*[\)\]]", re.I)
 
+# --- Shared state. `jobs` is the list in memory, job.json on disk is the copy that survives a restart.
+# `lock` guards both. prep_q holds the ids waiting for download. worker_seen = the GPU PC's last call.
 JOBS.mkdir(parents=True, exist_ok=True)
 jobs: dict[str, dict] = {}
 lock = threading.Lock()
@@ -70,6 +83,7 @@ def job_dir(jid: str) -> Path:
     return JOBS / jid
 
 
+# Write job.json under a temporary name first: a crash never leaves a half-written record.
 def save(job: dict) -> None:
     p = job_dir(job["id"]) / "job.json"
     tmp = p.with_suffix(".tmp")
@@ -77,6 +91,7 @@ def save(job: dict) -> None:
     tmp.replace(p)
 
 
+# Change some fields and save. Does nothing when the job was deleted meanwhile.
 def update(jid: str, **kw) -> None:
     with lock:
         job = jobs.get(jid)
@@ -85,6 +100,8 @@ def update(jid: str, **kw) -> None:
             save(job)
 
 
+# At start: read every job folder back in. Unreadable records are skipped. A half-done download starts again, and a
+# song the worker held goes back to 'ready' (its late answer still carries the old attempt number, see claimed()).
 def load_jobs() -> None:
     for d in sorted(JOBS.iterdir()):
         f = d / "job.json"
@@ -104,6 +121,7 @@ def load_jobs() -> None:
         save(job)
 
 
+# Create the job's folder and record and put it in line. source_file (uploads) is moved into the folder.
 def new_job(kind: str, source: str, fmt: str, title: str, source_file: Path | None = None) -> dict:
     jid = uuid.uuid4().hex[:12]
     job_dir(jid).mkdir(parents=True)
@@ -119,6 +137,7 @@ def new_job(kind: str, source: str, fmt: str, title: str, source_file: Path | No
     return job
 
 
+# End a job as failed: remove its audio, keep the record so the page can show why.
 def fail(jid: str, msg: str) -> None:
     d = job_dir(jid)
     if d.exists():
@@ -136,11 +155,15 @@ def song_name(info: dict) -> str:
     return NOISE.sub("", name).strip() or "song"
 
 
+# A title as part of a Windows file name: no path or reserved characters, at most 120 characters. The worker cleans
+# it again on its side.
 def safe_name(s: str) -> str:
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", s).strip().strip(".")
     return (s or "song")[:120]
 
 
+# Stops a pasted link from making the server fetch other addresses (internal ones too): the host must be an allowed
+# site or a real sub-domain of it. Proven: tests/test_security.py "site_allowed ..." cases.
 def site_allowed(url: str) -> bool:
     try:
         parts = urlsplit(url)
@@ -152,6 +175,8 @@ def site_allowed(url: str) -> bool:
     return any(host == s or host.endswith("." + s) for s in ALLOWED_SITES)
 
 
+# Fetch the best audio of one video into the job folder; returns the file. Playlists, live streams, videos without
+# a known length and videos that are too long raise a message for the page.
 def download(jid: str, url: str) -> Path:
     import yt_dlp
 
@@ -161,6 +186,7 @@ def download(jid: str, url: str) -> Path:
             # never the generic extractor: it would fetch any address a page points to
             "allowed_extractors": ["youtube", "youtube:.*"]}
     with yt_dlp.YoutubeDL(opts) as ydl:
+        # details first, so a refused video is never downloaded
         info = ydl.extract_info(url, download=False)
         if info.get("_type") == "playlist":
             raise ValueError("That link is a playlist. Paste the link of one video.")
@@ -170,6 +196,7 @@ def download(jid: str, url: str) -> Path:
             raise ValueError(f"Video length unknown or longer than {MAX_MINUTES} minutes.")
         update(jid, title=song_name(info))
         ydl.process_info(info)
+    # yt-dlp picks the extension; .part and .ytdl are its unfinished files
     src = next((p for p in d.glob("source.*") if p.suffix not in (".part", ".ytdl")), None)
     if not src:
         raise RuntimeError("Download finished but no audio file was found.")
@@ -200,6 +227,7 @@ def take_for_prep(jid: str) -> dict | None:
     return job
 
 
+# Everything the server does for one song: download (or take the upload), decode, hand over to the worker.
 def prep(jid: str) -> None:
     job = take_for_prep(jid)
     if job is None:
@@ -217,6 +245,8 @@ def prep(jid: str) -> None:
         fail(jid, str(e).replace("ERROR: ", "").strip() or e.__class__.__name__)
 
 
+# --- Background threads (started at the end of this file)
+# One song at a time: a long download holds up the ones behind it.
 def prep_loop() -> None:
     while True:
         jid = prep_q.get()
@@ -235,6 +265,8 @@ def housekeeping_loop() -> None:
             print(f"housekeeping: {e}", flush=True)
 
 
+# Every minute: take a song back from a worker whose lease ran out, and drop history older than KEEP_DAYS.
+# Only the server's own record goes, never the files the worker saved.
 def housekeeping() -> None:
     now = time.time()
     with lock:
@@ -266,12 +298,15 @@ fails: dict[str, tuple[int, float]] = {}  # client address -> (sign-in attempts,
 fails_lock = threading.Lock()
 
 
+# PBKDF2 with a random salt. Stored as algorithm$iterations$salt$hash, so the iteration count can be raised later.
+# Proven: tests/test_login.py "password stored only as PBKDF2 hash".
 def hash_pw(pw: str, salt: bytes | None = None, iterations: int = PBKDF2_ITER) -> str:
     salt = salt if salt is not None else secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, iterations)
     return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
 
 
+# Hash the typed password with the stored salt and compare in constant time.
 def check_pw(pw: str, stored: str) -> bool:
     try:
         algo, iterations, salt, _ = stored.split("$")
@@ -325,10 +360,12 @@ def end_all_sessions() -> None:
     tmp.replace(LOGIN_FILE)
 
 
+# Forget the login. Old cookies stop working too, because the key that signed them is gone.
 def reset_login() -> None:
     LOGIN_FILE.unlink(missing_ok=True)
 
 
+# Cookie value: base64 of "user|expiry|signature". The user can read it but not change it.
 def make_session(user: str, key: str, days: int = SESSION_DAYS) -> str:
     msg = f"{user}|{int(time.time()) + days * 86400}"
     sig = hmac.new(bytes.fromhex(key), msg.encode(), hashlib.sha256).hexdigest()
@@ -408,6 +445,7 @@ def scheme(request: Request) -> str:
     return "http"
 
 
+# The paths that work without a login. Keep this list short; every other path needs the session cookie.
 def is_public(path: str) -> bool:
     return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css",
                     "/logo.svg", "/apple-touch-icon.png") \
@@ -415,9 +453,13 @@ def is_public(path: str) -> bool:
 
 
 # ---------- web ----------
+# No /docs or /openapi.json: they would show the API without a login.
+# Proven: tests/test_security.py "no /openapi.json".
 app = FastAPI(title="Splitarr", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# Host header -> may the page answer under this name? The port is dropped; [::1]:8790 style IPv6 is understood.
+# Stops DNS rebinding. Proven: tests/test_security.py "GET under evil host -> 421".
 def host_ok(host_header: str) -> bool:
     host = host_header.strip().lower()
     if host.startswith("["):
@@ -479,11 +521,13 @@ async def guard(request: Request, call_next):
     return RedirectResponse("/setup" if login is None else "/login", status_code=303)
 
 
+# --- Checks shared by the job routes
 class UrlJob(BaseModel):
     url: str
     format: str = "mp3"
 
 
+# Keeps the queue at MAX_ACTIVE songs. Proven: tests/test_security.py "queue full -> 429".
 def check_capacity() -> None:
     with lock:
         active = sum(1 for j in jobs.values() if j["status"] in ("queued", "prep", "ready", "splitting"))
@@ -497,6 +541,7 @@ def check_format(fmt: str) -> str:
     return fmt
 
 
+# A job as the page sees it, without the lease time.
 def public(job: dict) -> dict:
     return {k: v for k, v in job.items() if k != "lease"}
 
@@ -517,6 +562,8 @@ class Credentials(BaseModel):
     password2: str = ""
 
 
+# Set (or with max_age 0, clear) the session cookie. HttpOnly: page scripts can't read it. SameSite=strict: other
+# sites can't use it. Proven: tests/test_login.py "cookie HttpOnly + SameSite=strict".
 def session_cookie(response: JSONResponse, request: Request, value: str, max_age: int) -> None:
     # Secure when the page came over https (directly, or through a trusted https reverse proxy): the browser
     # then never sends the cookie over plain http
@@ -555,6 +602,8 @@ def setup(body: Credentials, request: Request):
     return r
 
 
+# Sign in. The attempt is counted before the password is checked. Proven: tests/test_login.py
+# "11th attempt blocked even with the right password -> 429".
 @app.post("/api/login")
 def login(body: Credentials, request: Request):
     current = get_login()
@@ -583,12 +632,15 @@ def logout(request: Request):
     return r
 
 
+# ---------- song routes (login needed, checked in guard) ----------
+# All songs, newest first. The page and the History page both read this.
 @app.get("/api/jobs")
 def list_jobs():
     with lock:
         return [public(j) for j in sorted(jobs.values(), key=lambda j: j["created"], reverse=True)]
 
 
+# Add a YouTube link. The real title replaces "Fetching title" once the details are read.
 @app.post("/api/jobs")
 def add_url(body: UrlJob):
     url = body.url.strip()
@@ -600,6 +652,9 @@ def add_url(body: UrlJob):
     return public(new_job("url", url, check_format(body.format), "Fetching title…"))
 
 
+# Add an uploaded song. The framework has already received the whole form (into the temp folder when it is over 1 MB)
+# before this runs; here it is copied to the data folder. The extension is only a first filter: ffmpeg decides
+# whether it really is audio.
 @app.post("/api/upload")
 async def add_upload(file: UploadFile = File(...), format: str = Form("mp3")):
     fmt = check_format(format)
@@ -620,12 +675,14 @@ async def add_upload(file: UploadFile = File(...), format: str = Form("mp3")):
     return public(new_job("upload", file.filename, fmt, Path(file.filename).stem, source_file=tmp))
 
 
+# Find a job by id, or 404. The pattern check keeps "../" out of folder names.
 def get_job(jid: str) -> dict:
     if not JOB_ID.match(jid) or jid not in jobs:
         raise HTTPException(404, "No such job.")
     return jobs[jid]
 
 
+# Run again = a new job with the same link and format. The link is checked again: the allowed sites may have changed.
 @app.post("/api/jobs/{jid}/rerun")
 def rerun(jid: str):
     job = get_job(jid)
@@ -639,6 +696,7 @@ def rerun(jid: str):
     return public(new_job("url", job["source"], job["format"], "Fetching title…"))
 
 
+# Cancel a waiting song or remove a history entry. The files the worker saved are never touched.
 @app.delete("/api/jobs/{jid}")
 def delete_job(jid: str):
     job = get_job(jid)
@@ -661,14 +719,19 @@ def claimed(jid: str, attempt: int) -> dict:
     return job
 
 
+# The worker's shared secret. No token set on the server = nobody gets in. Compared in constant time.
+# Proven: tests/test_security.py "worker route bad token -> 401".
 def worker_auth(token: str | None) -> None:
     if not WORKER_TOKEN or not token or not secrets.compare_digest(token.encode("utf-8", "replace"), WORKER_TOKEN.encode()):
         raise HTTPException(401, "Bad worker token.")
 
 
+# The worker asks for work every few seconds; this also shows it is online. Hands out the oldest ready song with a
+# lease and a new attempt number.
 @app.post("/api/worker/next")
 def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str | None = Header(None)):
     worker_auth(x_worker_token)
+    # the PC's name is shown on the page: only plain characters are kept
     worker_seen.update(at=time.time(), device=re.sub(r"[^A-Za-z0-9._-]", "", x_worker_device or "")[:40] or None)
     with lock:
         ready = sorted((j for j in jobs.values() if j["status"] == "ready"), key=lambda j: j["created"])
@@ -682,6 +745,7 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
     return {"job": {"id": job["id"], "title": safe_name(job["title"]), "format": job["format"], "attempt": attempt}}
 
 
+# A sign of life with a line for the page. Renews the lease.
 @app.post("/api/worker/jobs/{jid}/progress")
 def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), attempt: int = Form(...),
                     x_worker_token: str | None = Header(None)):
@@ -693,6 +757,7 @@ def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), at
     return {"ok": True}
 
 
+# The decoded song, sent only to the worker that holds it.
 @app.get("/api/worker/jobs/{jid}/input")
 def worker_input(jid: str, attempt: int, x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
@@ -716,6 +781,7 @@ def worker_result(jid: str, saved_vocals: str = Form(""), saved_instrumental: st
     return {"ok": True}
 
 
+# The worker gave up on this song; its message goes to the page.
 @app.post("/api/worker/jobs/{jid}/fail")
 def worker_fail(jid: str, error: str = Form(...), attempt: int = Form(...),
                 x_worker_token: str | None = Header(None)):
@@ -735,6 +801,8 @@ if __name__ == "__main__":
         sys.exit(0)
     sys.exit("Usage: python splitarr.py reset-login   (the server runs with: uvicorn splitarr:app)")
 
+# ---------- start (uvicorn imports this file) ----------
+# The static files are mounted last, so they never hide an API route.
 load_jobs()
 for target in (prep_loop, housekeeping_loop):
     threading.Thread(target=target, daemon=True, name=target.__name__).start()

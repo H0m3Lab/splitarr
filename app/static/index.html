@@ -34,11 +34,14 @@
   <footer id="foot"></footer>
 </main>
 <script>
+// --- Helpers. esc(): titles and errors come from outside, so everything put into HTML goes through it.
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ACTIVE = ["queued","prep","ready","splitting"];
+// "Songs/a.mp3" -> "MyDrive \ Songs \ a.mp3", the way Windows shows it
 const mdPath = p => "MyDrive \\ " + p.replaceAll("/", " \\ ");
 
+// Every call sends X-Splitarr: the server refuses changes without it (CSRF, see guard in splitarr.py).
 async function api(path, opts = {}) {
   const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Splitarr": "1"}});
   if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }  // session ended: sign in again
@@ -52,6 +55,7 @@ document.querySelector("#signout").onclick = async () => {
   location.href = "login";
 };
 
+// --- Running songs. Cancel is offered only while nobody is working on the song.
 function render(list) {
   if (!list.length) { $("#jobs").innerHTML = '<div class="card empty">Nothing running. Paste a link above.</div>'; return; }
   $("#jobs").innerHTML = list.map(j => `<div class="card job">
@@ -66,11 +70,13 @@ function render(list) {
 
 // Songs seen running in this tab: when one finishes, say where it went (or that it failed) and drop it.
 const watching = new Set();
+// text is HTML: callers must pass escaped values
 function note(text, cls) {
   const d = document.createElement("div"); d.className = "note " + cls; d.innerHTML = text;
   $("#notes").prepend(d); setTimeout(() => d.remove(), 30000);
 }
 
+// --- Polling: every 2 seconds; the list is redrawn only when something changed.
 let lastKey = "";
 async function refresh() {
   try {
@@ -88,6 +94,7 @@ async function refresh() {
   } catch (e) { $("#msg").textContent = "Cannot reach Splitarr: " + e.message; }
 }
 
+// --- Add a song: by link, or a file from this device
 $("#f").onsubmit = async e => {
   e.preventDefault(); $("#msg").textContent = ""; $("#go").disabled = true;
   try { const j = await api("api/jobs", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url:$("#url").value, format:$("#fmt").value})}); watching.add(j.id); $("#url").value = ""; refresh(); }
@@ -104,11 +111,13 @@ $("#file").onchange = async () => {
   $("#file").value = "";
 };
 
+// --- Cancel
 $("#jobs").onclick = async e => {
   const id = e.target.dataset?.id; if (!id) return;
   try { watching.delete(id); await api(`api/jobs/${id}`, {method:"DELETE"}); refresh(); } catch (err) { $("#msg").textContent = err.message; }
 };
 
+// --- Footer and the dot that shows whether the GPU PC is on
 async function status() {
   try {
     const s = await api("api/status");
