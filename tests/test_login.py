@@ -1,7 +1,7 @@
 """Login tests (0.4.0, audit 2026-12-09). Run: python tests/test_login.py (needs fastapi + httpx2)."""
 import os, sys, json, stat, subprocess, tempfile
 os.environ["SPLITARR_DATA"] = tempfile.mkdtemp()
-os.environ["SPLITARR_WORKER_TOKEN"] = "testtoken"
+os.environ["SPLITARR_WORKER_TOKEN"] = "testtoken" * 4
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
 sys.path.insert(0, APP)
 from fastapi.testclient import TestClient
@@ -117,7 +117,7 @@ check("old cookie no longer works", client().get("/api/jobs", headers=H, cookies
 check("other browser signed out too", u.get("/api/jobs", headers=H).status_code == 401)
 
 # worker API keeps its token, no login needed
-check("worker route with token, no login -> 200", anon.post("/api/worker/next", headers={"X-Worker-Token": "testtoken"}).status_code == 200)
+check("worker route with token, no login -> 200", anon.post("/api/worker/next", headers={"X-Worker-Token": "testtoken" * 4}).status_code == 200)
 check("worker route without token -> 401", anon.post("/api/worker/next").status_code == 401)
 
 # a damaged login file fails closed

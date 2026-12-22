@@ -28,6 +28,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import ipaddress
@@ -41,17 +42,23 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # --- Settings: read from the environment once, at start. README has the table.
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
-WORKER_TOKEN = os.environ.get("SPLITARR_WORKER_TOKEN", "")
+# read once, then removed from the environment, so no program started from here (ffmpeg, deno) can see it
+WORKER_TOKEN = os.environ.pop("SPLITARR_WORKER_TOKEN", "")
+if WORKER_TOKEN and len(WORKER_TOKEN) < 32:
+    sys.exit("SPLITARR_WORKER_TOKEN must be at least 32 characters (make one with: openssl rand -hex 32).")
 WORKER_NAME = os.environ.get("SPLITARR_WORKER_NAME", "the GPU PC")
 MAX_MINUTES = int(os.environ.get("SPLITARR_MAX_MINUTES", "30"))
 MAX_UPLOAD_MB = int(os.environ.get("SPLITARR_MAX_UPLOAD_MB", "300"))
 LEASE_SECONDS = int(os.environ.get("SPLITARR_LEASE_SECONDS", "2700"))
 KEEP_DAYS = int(os.environ.get("SPLITARR_KEEP_DAYS", "365"))  # history records only; no audio is kept
 FFMPEG = os.environ.get("SPLITARR_FFMPEG", "ffmpeg")
+# Formats ffmpeg may open (demuxer names). Playlist formats (hls, concat...) would read other files on this server.
+INPUT_FORMATS = "mp3,wav,flac,ogg,mov,mp4,m4a,matroska,webm,aac,asf"
+DOWNLOAD_SECONDS = 1800   # a download that takes longer is given up, so it can't hold up the songs behind it
 FFMPEG_TIMEOUT = int(os.environ.get("SPLITARR_FFMPEG_TIMEOUT", "900"))
 MAX_ACTIVE = int(os.environ.get("SPLITARR_MAX_ACTIVE", "25"))
 # Sites a pasted link may point to (exact name or a sub-domain of it). Anything else is refused, so a
@@ -72,6 +79,10 @@ NOISE = re.compile(r"\s*[\(\[][^\)\]]*\b(official|lyrics?|lyric video|audio|vide
 # --- Shared state. `jobs` is the list in memory, job.json on disk is the copy that survives a restart.
 # `lock` guards both. prep_q holds the ids waiting for download. worker_seen = the GPU PC's last call.
 JOBS.mkdir(parents=True, exist_ok=True)
+# Large uploads wait here while they come in. Python would use /tmp, which is small memory in a locked-down container.
+UPLOAD_TMP = DATA / "tmp"
+UPLOAD_TMP.mkdir(parents=True, exist_ok=True)
+tempfile.tempdir = str(UPLOAD_TMP)
 jobs: dict[str, dict] = {}
 lock = threading.Lock()
 prep_q: "queue.Queue[str]" = queue.Queue()
@@ -103,6 +114,8 @@ def update(jid: str, **kw) -> None:
 # At start: read every job folder back in. Unreadable records are skipped. A half-done download starts again, and a
 # song the worker held goes back to 'ready' (its late answer still carries the old attempt number, see claimed()).
 def load_jobs() -> None:
+    for p in JOBS.glob(".upload-*"):   # uploads cut off by a stop: never a song yet
+        p.unlink(missing_ok=True)
     for d in sorted(JOBS.iterdir()):
         f = d / "job.json"
         if not (d.is_dir() and JOB_ID.match(d.name) and f.exists()):
@@ -181,7 +194,14 @@ def download(jid: str, url: str) -> Path:
     import yt_dlp
 
     d = job_dir(jid)
+    deadline = time.time() + DOWNLOAD_SECONDS
+
+    def too_slow(_: dict) -> None:   # yt-dlp calls this for every piece it receives
+        if time.time() > deadline:
+            raise ValueError(f"The download took longer than {DOWNLOAD_SECONDS // 60} minutes.")
+
     opts = {"format": "bestaudio/best", "outtmpl": str(d / "source.%(ext)s"), "noplaylist": True,
+            "socket_timeout": 30, "progress_hooks": [too_slow],
             "quiet": True, "no_warnings": True, "max_filesize": MAX_UPLOAD_MB << 20,
             # never the generic extractor: it would fetch any address a page points to
             "allowed_extractors": ["youtube", "youtube:.*"]}
@@ -206,8 +226,10 @@ def download(jid: str, url: str) -> Path:
 def to_wav(jid: str, src: Path) -> Path:
     """The splitter only reads WAV reliably; YouTube gives webm/m4a. Decode once."""
     dest = job_dir(jid) / "input.wav"
-    # -protocol_whitelist file: a crafted "audio" file (playlist) can't make ffmpeg open URLs
-    p = subprocess.run([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file",
+    # A crafted "audio" file (playlist) can't make ffmpeg open URLs (-protocol_whitelist) or other files on this server
+    # (-format_whitelist). Proven: tests/test_security.py "a playlist named .mp3 can't read another file".
+    p = subprocess.run([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-format_whitelist", INPUT_FORMATS,
+                        "-protocol_whitelist", "file",
                         "-i", str(src), "-t", str(MAX_MINUTES * 60), "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(dest)],
                        capture_output=True, text=True, timeout=FFMPEG_TIMEOUT, env={"PATH": os.environ.get("PATH", "")})
     if p.returncode != 0 or not dest.exists():
@@ -379,7 +401,8 @@ def session_ok(value: str | None, login: dict | None) -> bool:
     try:
         user, exp, sig = base64.urlsafe_b64decode(value.encode()).decode().rsplit("|", 2)
         want = hmac.new(bytes.fromhex(login["session_key"]), f"{user}|{exp}".encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, want) and user == login["user"] and int(exp) > time.time()
+        # as bytes: comparing text raises an error on other than plain ASCII, and the cookie is the visitor's to change
+        return hmac.compare_digest(sig.encode(), want.encode()) and user == login["user"] and int(exp) > time.time()
     except (ValueError, UnicodeDecodeError, KeyError):
         return False
 
@@ -475,8 +498,25 @@ def host_ok(host_header: str) -> bool:
         return False
 
 
+def headers(resp):
+    """Browser protections on every answer: pages can't be framed by other sites, types aren't guessed, links don't leak
+    the address, nothing loads from other sites. Inline scripts are allowed because the pages carry their own.
+    Proven: tests/test_security.py "protection headers on every answer"."""
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                                               "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                                               "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+    return resp
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    return headers(await checked(request, call_next))
+
+
+async def checked(request: Request, call_next):
     """Checks every request before any handler runs, in this order:
     1. the page answers only under an IP, localhost or SPLITARR_ALLOWED_HOSTS (DNS rebinding: a foreign page
        can neither use it nor claim the first login);
@@ -486,8 +526,12 @@ async def guard(request: Request, call_next):
     4. the login: everything except the few public paths needs a valid session cookie.
     The worker API skips 1, 2 and 4: it has its own token, checked here first (so nobody else can make the server
     read a body) and again in each worker route. Its requests are short forms: at most 64 KB."""
-    path = request.url.path
+    path = request.scope["path"]   # decoded, as the static files see it
     request.state.signed_in = False
+    # "/fonts/../index.html": is_public() would see /fonts/, the static files would serve index.html.
+    # Proven: tests/test_security.py "/fonts/../ is refused".
+    if "\\" in path or any(seg in (".", "..") for seg in path.split("/")) or "//" in path:
+        return JSONResponse({"detail": "Bad path."}, status_code=400)
     worker = path.startswith("/api/worker/")
     if worker:
         try:
@@ -505,7 +549,8 @@ async def guard(request: Request, call_next):
         return JSONResponse({"detail": "Send a Content-Length (chunked bodies are not accepted)."}, status_code=411)
     limit = MAX_SMALL_BODY if worker or path in ("/api/login", "/api/setup") else (MAX_UPLOAD_MB + 5) << 20
     try:
-        too_big = int(request.headers.get("content-length") or 0) > limit
+        size = int(request.headers.get("content-length") or 0)
+        too_big = size < 0 or size > limit
     except ValueError:
         too_big = True
     if too_big:
@@ -664,15 +709,16 @@ async def add_upload(file: UploadFile = File(...), format: str = Form("mp3")):
         raise HTTPException(400, "Upload an audio file (mp3, wav, flac, m4a, ogg, opus…).")
     tmp = JOBS / f".upload-{uuid.uuid4().hex}{ext}"
     size = 0
-    with tmp.open("wb") as fh:
-        while chunk := await file.read(1 << 20):
-            size += len(chunk)
-            if size > MAX_UPLOAD_MB << 20:
-                fh.close()
-                tmp.unlink(missing_ok=True)
-                raise HTTPException(413, f"File is larger than {MAX_UPLOAD_MB} MB.")
-            fh.write(chunk)
-    return public(new_job("upload", file.filename, fmt, Path(file.filename).stem, source_file=tmp))
+    try:
+        with tmp.open("wb") as fh:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD_MB << 20:
+                    raise HTTPException(413, f"File is larger than {MAX_UPLOAD_MB} MB.")
+                fh.write(chunk)
+        return public(new_job("upload", file.filename, fmt, Path(file.filename).stem, source_file=tmp))
+    finally:   # too large, disk full or the browser went away: no half file stays (a good one was moved already)
+        tmp.unlink(missing_ok=True)
 
 
 # Find a job by id, or 404. The pattern check keeps "../" out of folder names.
@@ -699,10 +745,11 @@ def rerun(jid: str):
 # Cancel a waiting song or remove a history entry. The files the worker saved are never touched.
 @app.delete("/api/jobs/{jid}")
 def delete_job(jid: str):
-    job = get_job(jid)
-    if job["status"] in ("prep", "splitting"):
-        raise HTTPException(409, "This song is being worked on. Delete it when it is finished.")
-    with lock:
+    get_job(jid)
+    with lock:   # check and remove in one step: the worker may be claiming it right now
+        job = jobs.get(jid)
+        if job and job["status"] in ("prep", "splitting"):
+            raise HTTPException(409, "This song is being worked on. Delete it when it is finished.")
         jobs.pop(jid, None)
     shutil.rmtree(job_dir(jid), ignore_errors=True)
     return {"ok": True}
@@ -714,6 +761,12 @@ def claimed(jid: str, attempt: int) -> dict:
     from a claim whose lease already ran out). Every claim-scoped route requires the attempt number, so
     a late answer can't skip the fence by leaving it out."""
     job = get_job(jid)
+    with lock:
+        # The server restarted, or the lease ran out moments ago, and nobody else took the song: it is still this worker's.
+        # Without this the work would be thrown away and done again. Proven: "restart: the same worker goes on".
+        if job["status"] == "ready" and attempt > 0 and attempt == job.get("attempt"):
+            job.update(status="splitting", lease=time.time() + LEASE_SECONDS)
+            save(job)
     if job["status"] != "splitting" or attempt != job.get("attempt"):
         raise HTTPException(409, "Job is no longer assigned.")
     return job

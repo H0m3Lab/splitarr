@@ -6,8 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-22
+
+### Security
+- An uploaded "audio" file that was really a play list could make ffmpeg read another audio file from the server's data
+  folder. ffmpeg may now open only real audio and video formats.
+- The history page's file could be fetched without signing in by writing `/fonts/../` in the address. It holds no songs or
+  settings, only the page itself; such addresses are now refused.
+- Every answer carries browser protections (no framing by other sites, no content from other sites, no address leaks).
+- The worker token is removed from the server's environment once read, and must be at least 32 characters. **The server
+  does not start with a shorter one**: make one with `openssl rand -hex 32` and set it on the worker PC too.
+- A session cookie with a non-ASCII signature gave an error page (500). It is refused like any other wrong cookie.
+
+### Fixed
+- After a server restart (or a short silence) the worker goes on with its song; its work was thrown away and done again.
+- Deleting a song at the moment the worker claimed it could remove a song being split.
+- A download is given up after 30 minutes, so it no longer holds up the songs behind it for ever.
+- An upload that failed (disk full, browser closed) left its file behind. Large uploads wait in the data folder now, not in
+  `/tmp`.
+
+### Changed
+- The Compose example runs the container locked down: read-only file system, no Linux capabilities, no new privileges,
+  logs capped at 30 MB. **If you copy these lines into your own compose file, copy all of them**: `read_only` needs the
+  `tmpfs: [/tmp]` line. Keep the data folder writable for user 99:100.
+- The Docker health check no longer goes through a proxy set for the container, and reads the whole answer.
+
 ### Docs
-- Plain-English code comments, section by section (no code changes).
+- Plain-English code comments, section by section.
 
 ## [0.4.4] - 2026-12-16
 

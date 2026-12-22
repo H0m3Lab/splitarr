@@ -30,6 +30,7 @@ jobs:
       - name: Security tests
         run: |
           # httpx2 = the HTTP client FastAPI's TestClient uses (pydantic/httpx2); pinned like every test dependency
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg   # for the play list checks
           pip install --require-hashes -r requirements.txt
           pip install httpx2==2.18.1 requests==2.34.2
           python tests/test_login.py

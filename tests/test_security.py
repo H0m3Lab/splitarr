@@ -2,7 +2,7 @@
 import os, sys, tempfile
 os.environ["SPLITARR_DATA"] = tempfile.mkdtemp()
 os.environ["SPLITARR_ALLOWED_HOSTS"] = "split.example.org"
-os.environ["SPLITARR_WORKER_TOKEN"] = "testtoken"
+os.environ["SPLITARR_WORKER_TOKEN"] = "testtoken" * 4
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
 from fastapi.testclient import TestClient
 import splitarr as s
@@ -33,7 +33,7 @@ check("non-ASCII worker token -> 401 (not 500)", c.post("/api/worker/next", head
 check("huge Content-Length refused -> 413", c.post("/api/upload", content=b"x", headers={**H, "host": "localhost", "content-length": str(10**12)}).status_code in (413,))
 # lease fencing: a late answer from an old attempt is refused
 s.MAX_ACTIVE = 25
-W = {"X-Worker-Token": "testtoken"}
+W = {"X-Worker-Token": "testtoken" * 4}
 jid = s.new_job("url", "https://youtu.be/x", "mp3", "t")["id"]
 s.update(jid, status="ready")
 a1 = c.post("/api/worker/next", headers={**W, "X-Worker-Device": "PC<script>"}).json()["job"]
@@ -82,7 +82,7 @@ for route in ("progress", "result", "fail"):
         got = raw(f"/api/worker/jobs/{jid}/{route}", {**tok, "content-length": 200 << 20})
         check(f"{route} without a valid token -> 401 before the body is read {tok}", got == (401, 0))
 check("worker request over 64 KB -> 413 before the body is read",
-      raw(f"/api/worker/jobs/{jid}/fail", {"x-worker-token": "testtoken", "content-length": 70_000}) == (413, 0))
+      raw(f"/api/worker/jobs/{jid}/fail", {"x-worker-token": "testtoken" * 4, "content-length": 70_000}) == (413, 0))
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "deploy")
 lock_ps = open(os.path.join(here, "lock-folder.ps1"), encoding="utf-8").read()
 setup_ps = open(os.path.join(here, "setup-env.ps1"), encoding="utf-8").read()
@@ -104,5 +104,63 @@ check("worker setup: every pip install uses the pinned versions",
       all("-c $pins" in x for x in setup_ps.splitlines() if "Invoke-Pip install" in x) and "-m pip install" not in setup_ps)
 check("worker setup: downloads only through the checksum check, nothing called latest",
       setup_ps.count("Invoke-WebRequest") == 1 and "Get-FileHash" in setup_ps and "latest" not in setup_ps.lower())
+
+# ---- 0.4.5: standards round
+import base64 as _b64, asyncio as _aio
+def raw_get(path, cookie=None):
+    """Straight into the app: the test client would tidy ".." out of the path before sending it."""
+    got = {}
+    async def send(m):
+        if m["type"] == "http.response.start":
+            got.update(status=m["status"], headers={k.decode().lower(): x.decode() for k, x in m["headers"]})
+    async def receive():
+        first = not got.get("asked"); got["asked"] = True
+        return {"type": "http.request", "body": b"", "more_body": False} if first else {"type": "http.disconnect"}
+    hdrs = [(b"host", b"localhost")] + ([(b"cookie", f"{s.COOKIE}={cookie}".encode())] if cookie else [])
+    _aio.run(s.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                    "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": hdrs,
+                    "client": ("203.0.113.9", 1), "server": ("localhost", 80)}, receive, send))
+    return got
+check("a cookie with a non-ASCII signature is refused, not an error (401)",
+      raw_get("/api/jobs", _b64.urlsafe_b64encode("admin|9999999999|\u00e9\u00e9".encode()).decode())["status"] == 401)
+_need = ("x-frame-options", "x-content-type-options", "referrer-policy", "content-security-policy")
+check("protection headers on every answer (page, sign-in, refusals)", all(all(h in raw_get(p)["headers"] for h in _need)
+      for p in ("/login", "/style.css", "/api/jobs", "/api/worker/next", "/fonts/../index.html")))
+check("/fonts/../ is refused without a login", all(raw_get(p)["status"] == 400 for p in ("/fonts/../index.html", "/fonts/../history.html", "//index.html")))
+check("the worker token is gone from the environment", "SPLITARR_WORKER_TOKEN" not in os.environ)
+_short = __import__("subprocess").run([sys.executable, "-c", "import splitarr"], cwd=os.path.join(here, "..", "app"), capture_output=True, text=True,
+                                      env={**os.environ, "SPLITARR_WORKER_TOKEN": "short", "SPLITARR_DATA": tempfile.mkdtemp()})
+check("a worker token under 32 characters stops the start", _short.returncode != 0 and "at least 32" in _short.stderr)
+check("uploads wait in the data folder, not in /tmp", tempfile.gettempdir() == str(s.DATA / "tmp"))
+s.MAX_ACTIVE = 25
+_j = s.new_job("url", "https://youtu.be/x", "mp3", "t")["id"]
+s.update(_j, status="ready", attempt=3)     # what a server restart leaves behind while the worker is splitting
+check("restart: the same worker goes on", c.post(f"/api/worker/jobs/{_j}/progress", headers=W, data={"stage": "x", "attempt": 3}).status_code == 200
+      and s.jobs[_j]["status"] == "splitting")
+s.update(_j, status="ready", attempt=0)
+check("a song nobody has claimed can't be reported on", c.post(f"/api/worker/jobs/{_j}/progress", headers=W, data={"stage": "x", "attempt": 0}).status_code == 409)
+s.update(_j, status="splitting")
+check("a song being split can't be deleted", c.delete(f"/api/jobs/{_j}", headers={**H, "host": "localhost"}).status_code == 409 and _j in s.jobs)
+_mb, s.MAX_UPLOAD_MB = s.MAX_UPLOAD_MB, 0
+check("a refused upload leaves no file", c.post("/api/upload", files={"file": ("a.mp3", b"x" * 100)}, headers={**H, "host": "localhost"}).status_code == 413
+      and not list(s.JOBS.glob(".upload-*")))
+s.MAX_UPLOAD_MB = _mb
+(s.JOBS / ".upload-old.mp3").write_bytes(b"x"); s.load_jobs()
+check("an upload cut off by a stop is removed at start", not list(s.JOBS.glob(".upload-*")))
+import shutil as _sh, subprocess as _sp
+if _sh.which("ffmpeg"):
+    _d = s.job_dir(_j)
+    _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", str(_d / "private.wav")], check=True)
+    (_d / "source.mp3").write_text("ffconcat version 1.0\nfile private.wav\n")
+    try:
+        s.to_wav(_j, _d / "source.mp3"); _got = "read it"
+    except RuntimeError:
+        _got = "refused"
+    check("a playlist named .mp3 can't read another file", _got == "refused")
+    for _x, _o in (("mp3", []), ("flac", []), ("m4a", []), ("webm", ["-c:a", "libopus"]), ("ogg", []), ("wma", []), ("aac", [])):
+        _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", *_o, str(_d / f"ok.{_x}")], check=True)
+        check(f"a real .{_x} still works", s.to_wav(_j, _d / f"ok.{_x}").stat().st_size > 1000)
+else:
+    print("SKIP playlist checks (no ffmpeg here; they run in the Docker image)")
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

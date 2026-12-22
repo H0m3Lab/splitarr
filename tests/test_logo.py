@@ -1,7 +1,7 @@
 # App logo (0.4.4): served without a login (the sign-in page shows it), as an image, with no active content.
 import os, sys, tempfile, re
 os.environ["SPLITARR_DATA"] = tempfile.mkdtemp()
-os.environ["SPLITARR_WORKER_TOKEN"] = "testtoken"
+os.environ["SPLITARR_WORKER_TOKEN"] = "testtoken" * 4
 APP = os.path.join(os.path.dirname(__file__), "..", "app"); sys.path.insert(0, APP)
 from fastapi.testclient import TestClient
 import splitarr as s

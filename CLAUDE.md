@@ -53,7 +53,7 @@ docs/                     security audit reports
 | Install (server deps) | `pip install --require-hashes -r requirements.txt` |
 | Test | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_security.py && python tests/test_worker.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
-| Run locally | `cd app && SPLITARR_DATA=./data SPLITARR_WORKER_TOKEN=dev uvicorn splitarr:app --port 8790` |
+| Run locally | `cd app && SPLITARR_DATA=./data SPLITARR_WORKER_TOKEN=$(openssl rand -hex 32) uvicorn splitarr:app --port 8790` |
 | Docker image | `docker build -t splitarr:local .` |
 
 CI (`.github/workflows/ci.yml`) runs compile, ruff, the test files, docker build and gitleaks. Keep it green.
@@ -66,6 +66,8 @@ CHANGELOG line.
 
 ## Conventions
 
+- The container runs read-only without capabilities (`docker-compose.example.yml`): write only to `/data`; `/tmp` is small
+  memory. `guard()` puts the browser protections on every answer; `checked()` holds the checks.
 - Plain-language user messages; every failure of a song ends in `failed` with a readable error.
 - Each queue loop catches everything per job; one bad song never stops a thread.
 - Child processes get `child_env()` (no `SPLITARR_*` values) and a timeout.
