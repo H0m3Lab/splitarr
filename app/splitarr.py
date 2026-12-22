@@ -83,6 +83,9 @@ JOBS.mkdir(parents=True, exist_ok=True)
 UPLOAD_TMP = DATA / "tmp"
 UPLOAD_TMP.mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(UPLOAD_TMP)
+for _left in UPLOAD_TMP.iterdir():   # uploads cut off by a crash. Proven: "leftovers of a cut-off upload are removed at start"
+    if _left.is_file():
+        _left.unlink(missing_ok=True)
 jobs: dict[str, dict] = {}
 lock = threading.Lock()
 prep_q: "queue.Queue[str]" = queue.Queue()
@@ -112,7 +115,7 @@ def update(jid: str, **kw) -> None:
 
 
 # At start: read every job folder back in. Unreadable records are skipped. A half-done download starts again, and a
-# song the worker held goes back to 'ready' (its late answer still carries the old attempt number, see claimed()).
+# song the worker held goes back to 'ready'; if that worker reports again before anyone else claims it, it goes on (claimed()).
 def load_jobs() -> None:
     for p in JOBS.glob(".upload-*"):   # uploads cut off by a stop: never a song yet
         p.unlink(missing_ok=True)
@@ -457,7 +460,9 @@ def scheme(request: Request) -> str:
     ignored (logged once per address, so a missing proxy entry is easy to find). Proven: tests/test_login.py."""
     if request.url.scheme == "https":
         return "https"
-    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    # the last value: the nearest proxy adds it, anything before it came from the visitor
+    vals = request.headers.getlist("x-forwarded-proto")
+    proto = vals[-1].split(",")[-1].strip().lower() if vals else ""
     peer = request.client.host if request.client else ""
     if proto in ("http", "https") and peer_trusted(peer):
         return proto
@@ -518,6 +523,7 @@ async def guard(request: Request, call_next):
 
 async def checked(request: Request, call_next):
     """Checks every request before any handler runs, in this order:
+    0. addresses with "..", "//" or "\\" are refused;
     1. the page answers only under an IP, localhost or SPLITARR_ALLOWED_HOSTS (DNS rebinding: a foreign page
        can neither use it nor claim the first login);
     2. every change needs the X-Splitarr header, which a foreign web page can't send without a CORS preflight
@@ -758,7 +764,7 @@ def delete_job(jid: str):
 # ---------- worker API (GPU PC) ----------
 def claimed(jid: str, attempt: int) -> dict:
     """The job, if this worker still holds it: same attempt and still splitting (fences late answers
-    from a claim whose lease already ran out). Every claim-scoped route requires the attempt number, so
+    from a claim that was handed out again since; a run-out lease alone does not end it). Every claim-scoped route requires the attempt number, so
     a late answer can't skip the fence by leaving it out."""
     job = get_job(jid)
     with lock:

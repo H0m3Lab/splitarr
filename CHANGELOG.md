@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 - The history page's file could be fetched without signing in by writing `/fonts/../` in the address. It holds no songs or
   settings, only the page itself; such addresses are now refused.
 - Every answer carries browser protections (no framing by other sites, no content from other sites, no address leaks).
+- Behind a proxy that adds to `X-Forwarded-Proto`, the value the proxy added counts, not the one the visitor sent.
 - The worker token is removed from the server's environment once read, and must be at least 32 characters. **The server
   does not start with a shorter one**: make one with `openssl rand -hex 32` and set it on the worker PC too.
 - A session cookie with a non-ASCII signature gave an error page (500). It is refused like any other wrong cookie.

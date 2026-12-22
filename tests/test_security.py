@@ -145,8 +145,6 @@ _mb, s.MAX_UPLOAD_MB = s.MAX_UPLOAD_MB, 0
 check("a refused upload leaves no file", c.post("/api/upload", files={"file": ("a.mp3", b"x" * 100)}, headers={**H, "host": "localhost"}).status_code == 413
       and not list(s.JOBS.glob(".upload-*")))
 s.MAX_UPLOAD_MB = _mb
-(s.JOBS / ".upload-old.mp3").write_bytes(b"x"); s.load_jobs()
-check("an upload cut off by a stop is removed at start", not list(s.JOBS.glob(".upload-*")))
 import shutil as _sh, subprocess as _sp
 if _sh.which("ffmpeg"):
     _d = s.job_dir(_j)
@@ -162,5 +160,9 @@ if _sh.which("ffmpeg"):
         check(f"a real .{_x} still works", s.to_wav(_j, _d / f"ok.{_x}").stat().st_size > 1000)
 else:
     print("SKIP playlist checks (no ffmpeg here; they run in the Docker image)")
+(s.DATA / "tmp" / "left").write_bytes(b"x"); (s.JOBS / ".upload-old.mp3").write_bytes(b"x")
+_r = __import__("subprocess").run([sys.executable, "-c", "import splitarr"], cwd=os.path.dirname(s.__file__), capture_output=True, text=True,
+                                  env={**os.environ, "SPLITARR_DATA": str(s.DATA)})
+check("leftovers of a cut-off upload are removed at start", _r.returncode == 0 and not (s.DATA / "tmp" / "left").exists() and not list(s.JOBS.glob(".upload-*")))
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
