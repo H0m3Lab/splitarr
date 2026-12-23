@@ -89,6 +89,9 @@ setup_ps = open(os.path.join(here, "setup-env.ps1"), encoding="utf-8").read()
 check("installer takes ownership of the folder", "takeown /A /R" in lock_ps and "SetOwner(" in lock_ps)
 check("installer starts over in a folder it did not lock", "AreAccessRulesProtected" in setup_ps
       and setup_ps.index("Remove-Item -Recurse -Force $root") < setup_ps.index("venv\\Scripts\\python.exe"))
+task_ps = open(os.path.join(here, "install-task.ps1"), encoding="utf-8").read()
+check("installer knows Administrators and SYSTEM by SID, never by a translated name", "S-1-5-32-544" in setup_ps
+      and "BUILTIN" not in setup_ps and "'Administrators:F'" not in task_ps and "'SYSTEM:F'" not in task_ps)
 # 0.4.3: every download is fixed to a version (and a checksum where the source allows it)
 import re
 top = os.path.join(here, "..")
@@ -158,6 +161,16 @@ if _sh.which("ffmpeg"):
     for _x, _o in (("mp3", []), ("flac", []), ("m4a", []), ("webm", ["-c:a", "libopus"]), ("ogg", []), ("wma", []), ("aac", [])):
         _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", *_o, str(_d / f"ok.{_x}")], check=True)
         check(f"a real .{_x} still works", s.to_wav(_j, _d / f"ok.{_x}").stat().st_size > 1000)
+    _mm, s.MAX_MINUTES = s.MAX_MINUTES, 0.05   # 3 seconds (+ 5 allowed)
+    for _sec, _want in ((7, True), (30, False)):
+        _sp.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=d={_sec}", str(_d / "long.mp3")], check=True)
+        try:
+            _secs = s.to_wav(_j, _d / "long.mp3").stat().st_size / s.WAV_BYTES_PER_SECOND; _msg = ""
+        except RuntimeError as e:
+            _secs, _msg = 0, str(e)
+        check("a song just within the limit is kept whole" if _want else "a song over the limit is refused, not cut off",
+              abs(_secs - 7) < 0.2 if _want else "longer than" in _msg)
+    s.MAX_MINUTES = _mm
 else:
     print("SKIP playlist checks (no ffmpeg here; they run in the Docker image)")
 (s.DATA / "tmp" / "left").write_bytes(b"x"); (s.JOBS / ".upload-old.mp3").write_bytes(b"x")

@@ -42,7 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # --- Settings: read from the environment once, at start. README has the table.
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -226,17 +226,27 @@ def download(jid: str, url: str) -> Path:
     return src
 
 
+# A song may run this many seconds over MAX_MINUTES: the length YouTube states is rounded.
+LENGTH_SLACK = 5
+WAV_BYTES_PER_SECOND = 44100 * 2 * 2   # what to_wav() writes: 44.1 kHz, stereo, 16 bit
+
+
 def to_wav(jid: str, src: Path) -> Path:
-    """The splitter only reads WAV reliably; YouTube gives webm/m4a. Decode once."""
+    """The splitter only reads WAV reliably; YouTube gives webm/m4a. Decode once. A song over MAX_MINUTES is refused,
+    never cut off: the decoded length counts, because an uploaded file can state any length or none.
+    Proven: tests/test_security.py "a song over the limit is refused, not cut off"."""
+    limit = MAX_MINUTES * 60 + LENGTH_SLACK
     dest = job_dir(jid) / "input.wav"
     # A crafted "audio" file (playlist) can't make ffmpeg open URLs (-protocol_whitelist) or other files on this server
     # (-format_whitelist). Proven: tests/test_security.py "a playlist named .mp3 can't read another file".
     p = subprocess.run([FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-format_whitelist", INPUT_FORMATS,
                         "-protocol_whitelist", "file",
-                        "-i", str(src), "-t", str(MAX_MINUTES * 60), "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(dest)],
+                        "-i", str(src), "-t", str(limit + 1), "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(dest)],
                        capture_output=True, text=True, timeout=FFMPEG_TIMEOUT, env={"PATH": os.environ.get("PATH", "")})
     if p.returncode != 0 or not dest.exists():
         raise RuntimeError("Could not read that audio: " + (p.stderr.strip().splitlines() or ["unknown error"])[-1])
+    if dest.stat().st_size > limit * WAV_BYTES_PER_SECOND:
+        raise RuntimeError(f"This song is longer than {MAX_MINUTES} minutes, so it was not split.")
     src.unlink(missing_ok=True)
     return dest
 

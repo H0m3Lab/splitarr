@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-22
+
+### Fixed
+- An uploaded song longer than `SPLITARR_MAX_MINUTES` was cut off at the limit and still reported as done. It is refused now,
+  with the reason on the page.
+- The GPU PC showed as offline during most of a split.
+- When the server could not be told that a song was saved, the song was reported as failed or split again, which saved a
+  second copy ("(2)"). The worker now tries again, and remembers saved songs until the server knows.
+- When the second file could not be converted, the first one was already in the save folder. Both are converted first.
+- Worker setup on a Windows in another language: running `setup-env.ps1` again would have removed an existing
+  `C:\Splitarr`, and `install-task.ps1` could not protect the token file.
+
+**Update the worker too** (`worker\worker.py`, then `deploy\restart.ps1`): most of these fixes are in it.
+
 ## [0.4.5] - 2026-12-22
 
 ### Security

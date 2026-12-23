@@ -48,6 +48,53 @@ a = tmp / "a"; a.mkdir(); f = a / "Song - Voice.mp3"; f.write_bytes(b"one")
 p1 = w.place(f); f.write_bytes(b"two"); p2 = w.place(f)
 check("place never overwrites", p1.read_bytes() == b"one" and p2.name == "Song - Voice (2).mp3" and p2.read_bytes() == b"two")
 check("no partial files left in save folder", not list((tmp / "Songs").glob("*.splitarr-partial")))
+# 0.4.6: a saved song is never reported as failed and never saved twice
+import requests
+class Answer:
+    def __init__(self, code): self.status_code = code
+    def raise_for_status(self):
+        if self.status_code >= 400: raise requests.HTTPError(str(self.status_code))
+    def iter_content(self, n): return [b"x"]
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+songs, keep = tmp / "Songs", (w.api, w.progress, w.split, w.convert, w.pick_device)
+calls, codes = [], []
+def fake_api(method, path, **kw):
+    calls.append(path.rsplit("/", 1)[1])
+    return Answer(codes.pop(0) if calls[-1] == "result" and codes else 200)
+w.api, w.progress, w.pick_device = fake_api, (lambda *a, **k: True), (lambda j: "gpu")
+w.time.sleep = lambda s: None
+w.split = lambda job, d, dev: {"vocals": "v", "instrumental": "i"}
+w.convert = lambda stem, dest, fmt: dest.write_bytes(stem.encode())
+def run(jid, title, *answers, attempt=1):
+    calls.clear(); codes[:] = answers + (502,) * 9 * (502 in answers[-1:])
+    w.run_job({"id": jid, "title": title, "format": "mp3", "attempt": attempt})
+    return sorted(p.name for p in songs.glob(title + "*"))
+pair = ["One - Instrumental.mp3", "One - Voice.mp3"]
+check("a failed result report is tried again", run("bbbbbbbbbbb1", "One", 502, 200) == pair and calls == ["input", "result", "result"]
+      and not (w.WORK / "bbbbbbbbbbb1").exists())
+check("server gone after saving: never reported as failed", len(run("bbbbbbbbbbb2", "Two", 502)) == 2 and "fail" not in calls
+      and (w.WORK / "bbbbbbbbbbb2" / "saved.json").exists())
+check("saved marker: handed out again = only reported, no second copy", len(run("bbbbbbbbbbb2", "Two", 200, attempt=2)) == 2
+      and calls == ["result"] and not (w.WORK / "bbbbbbbbbbb2").exists())
+run("bbbbbbbbbbb3", "Three", 502); (songs / "Three - Voice.mp3").unlink()
+check("saved marker ignored when a file is gone: the song is made again", "input" in (run("bbbbbbbbbbb3", "Three", 200), calls)[1])
+run("bbbbbbbbbbb6", "Six", 502)
+calls.clear(); codes[:] = [502]; w.resend_reports()
+check("report that still fails: kept for later", calls == ["result"] and (w.WORK / "bbbbbbbbbbb6" / "saved.json").exists())
+calls.clear(); codes[:] = []; w.resend_reports()
+check("report that never arrived is sent before asking for work", calls == ["result"] and not (w.WORK / "bbbbbbbbbbb6").exists())
+check("song deleted meanwhile (409): done, not failed", len(run("bbbbbbbbbbb7", "Seven", 409)) == 2 and calls == ["input", "result"])
+evil = w.WORK / "bbbbbbbbbbb4"; evil.mkdir(); (tmp / "x").write_bytes(b"x")
+(evil / "saved.json").write_text('{"files": {"vocals": "../x", "instrumental": "../x"}}')
+check("saved marker can't point outside the save folder", w.already_saved(evil) is None)
+def second_fails(stem, dest, fmt):
+    if stem == "i": raise RuntimeError("disk full")
+    dest.write_bytes(b"v")
+w.convert = second_fails
+check("a failed conversion leaves no lone Voice file", run("bbbbbbbbbbb5", "Five") == [] and calls[-1] == "fail")
+w.api, w.progress, w.split, w.convert, w.pick_device = keep
+check("signs of life come faster than the page's 60 seconds", w.HEARTBEAT_SECONDS <= 30)
 sent = []
 w.progress = lambda *a, **k: True
 w.api = lambda *a, **k: sent.append(a) or (_ for _ in ()).throw(RuntimeError("stop"))

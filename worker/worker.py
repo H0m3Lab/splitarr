@@ -37,7 +37,7 @@ GPU_MIN_FREE_MB = int(os.environ.get("SPLITARR_GPU_MIN_FREE_MB", "4000"))
 GPU_WAIT_SECONDS = int(os.environ.get("SPLITARR_GPU_WAIT_SECONDS", "180"))
 SAVE_DIR = Path(os.environ.get("SPLITARR_SAVE_DIR", r"C:\MyDrive\Songs"))
 SPLIT_TIMEOUT = int(os.environ.get("SPLITARR_SPLIT_TIMEOUT", "10800"))
-HEARTBEAT_SECONDS = 300
+HEARTBEAT_SECONDS = 30   # the page calls this PC offline after 60 seconds without a sign of life
 KEEP_FAILED_DAYS = int(os.environ.get("SPLITARR_KEEP_FAILED_DAYS", "7"))  # 0 = keep for ever
 FFMPEG = str(ROOT / "tools" / "ffmpeg.exe")
 # Same formats as the server (app/splitarr.py).
@@ -182,7 +182,70 @@ def split(job: dict, d: Path, device: str) -> dict:
     return res
 
 
-# --- One song from claim to report. Every error ends in a fail report; the server's lease covers the rest.
+# --- Files that are in the save folder already. saved.json in the song's work folder names them, so a song handed out
+# again (its result report got lost) is only reported again, not split and saved a second time as "(2)".
+def mark_saved(d: Path, saved: dict, device: str, attempt: int) -> None:
+    try:
+        (d / "saved.json").write_text(json.dumps({"files": saved, "device": device, "attempt": attempt}), encoding="utf-8")
+    except OSError as e:
+        log(f"could not write the saved marker: {e}")
+
+
+def already_saved(d: Path) -> tuple[dict, str] | None:
+    """({"vocals": name, "instrumental": name}, device), only when both files are still in the save folder.
+    Proven: tests/test_worker.py "saved marker ..."."""
+    try:
+        m = json.loads((d / "saved.json").read_text(encoding="utf-8"))
+        files = {k: str(m["files"][k]) for k in ("vocals", "instrumental")}
+        for name in files.values():
+            f = SAVE_DIR / name
+            if f.resolve().parent != SAVE_DIR.resolve() or not f.is_file():
+                return None
+        return files, "cpu" if m.get("device") == "cpu" else "gpu"
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+REPORT_WAITS = (10, 30, 60)   # seconds between the tries
+
+
+def report(job: dict, files: dict, device: str, waits: tuple = REPORT_WAITS) -> bool:
+    """Tell the server both files are saved. Never raises: a saved song must not be reported as failed. False = the
+    server could not be told: resend_reports() tries again later."""
+    for wait in (*waits, None):
+        try:
+            r = api("POST", f"/api/worker/jobs/{job['id']}/result",
+                    data={"device": device, "attempt": job["attempt"], "saved_vocals": f"{SAVE_DIR.name}/{files['vocals']}",
+                          "saved_instrumental": f"{SAVE_DIR.name}/{files['instrumental']}"})
+            if r.status_code in (404, 409):
+                log(f"{job['id']} is saved, but the server no longer waits for it")
+                return True
+            r.raise_for_status()
+            return True
+        except requests.RequestException as e:
+            log(f"{job['id']} result report failed: {e}")
+        if wait is not None:
+            time.sleep(wait)
+    return False
+
+
+def resend_reports() -> None:
+    """Before every question for work: songs that are saved but whose report never arrived. Without this the page showed
+    them as being saved until the lease ran out (45 minutes)."""
+    for marker in WORK.glob("*/saved.json"):
+        d = marker.parent
+        done = already_saved(d) if JOB_ID.match(d.name) else None
+        try:
+            attempt = int(json.loads(marker.read_text(encoding="utf-8"))["attempt"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if done and report({"id": d.name, "attempt": attempt}, *done, waits=()):
+            log(f"{d.name}: the server knows now that it is saved")
+            shutil.rmtree(d, ignore_errors=True)
+
+
+# --- One song from claim to report. An error before both files are saved ends in a fail report; the server's lease covers
+# the rest.
 def run_job(job: dict) -> None:
     jid, fmt = str(job.get("id")), job.get("format", "mp3")
     # the server is trusted (token), but its answers still name files on this PC: check them
@@ -191,6 +254,12 @@ def run_job(job: dict) -> None:
         log(f"server sent an invalid job: {job!r}")
         return
     d = WORK / jid
+    done = already_saved(d)
+    if done:
+        log(f"{jid} was saved before, reporting it again")
+        if report(job, *done):
+            shutil.rmtree(d, ignore_errors=True)
+        return
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
     try:
@@ -208,17 +277,16 @@ def run_job(job: dict) -> None:
         # last check before anything lands in the save folder: a song handed to someone else must not be saved twice
         if not progress(job, "Saving to MyDrive", dev):
             raise RuntimeError("the server gave this song to someone else")
-        out = {}
+        made = {}
         for part, label in (("vocals", "Voice"), ("instrumental", "Instrumental")):
-            tmp = d / f"{title} - {label}.{fmt}"
-            convert(res[part], tmp, fmt)
-            out[part] = place(tmp)
-        rel = {k: f"{SAVE_DIR.name}/{v.name}" for k, v in out.items()}
-        api("POST", f"/api/worker/jobs/{jid}/result",
-            data={"device": dev, "attempt": job["attempt"], "saved_vocals": rel["vocals"],
-                  "saved_instrumental": rel["instrumental"]}).raise_for_status()
-        log(f"{jid} done on {dev}: {out['vocals']}")
-        shutil.rmtree(d, ignore_errors=True)  # keep the folder (with separate.log) only when it failed
+            made[part] = d / f"{title} - {label}.{fmt}"
+            convert(res[part], made[part], fmt)
+        # both are converted before the first is saved: a failed conversion leaves no lone Voice file behind
+        files = {part: place(f).name for part, f in made.items()}
+        mark_saved(d, files, dev, job["attempt"])
+        log(f"{jid} done on {dev}: {files['vocals']}")
+        if report(job, files, dev):
+            shutil.rmtree(d, ignore_errors=True)  # keep the folder only when it failed or the server could not be told
     except Exception as e:
         log(f"{jid} failed: {e}")
         try:
@@ -260,6 +328,7 @@ def main() -> None:
             if time.time() >= next_clean:
                 next_clean = time.time() + 86400
                 clean_work()
+            resend_reports()
             r = api("POST", "/api/worker/next", timeout=30)
             r.raise_for_status()
             job = r.json().get("job")

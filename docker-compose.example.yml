@@ -2,7 +2,7 @@
 services:
   splitarr:
     build: .
-    image: splitarr:0.4.5
+    image: splitarr:0.4.6
     container_name: splitarr
     restart: unless-stopped
     # The container can change nothing but /data, and holds no special rights

@@ -7,7 +7,9 @@ $root = 'C:\Splitarr'
 # programs (venv\python.exe, ffmpeg.exe) that this elevated script would run: start it over from nothing.
 if (Test-Path $root) {
   $a = Get-Acl $root
-  $trusted = $a.AreAccessRulesProtected -and ($a.Owner -in 'BUILTIN\Administrators', 'NT AUTHORITY\SYSTEM')
+  # by SID (Administrators, SYSTEM): Windows translates the names, and an unknown name would delete a good install
+  $owner = $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+  $trusted = $a.AreAccessRulesProtected -and ($owner -in 'S-1-5-32-544', 'S-1-5-18')
   if (-not $trusted) { Write-Host "C:\Splitarr was not set up by this installer: removing it and starting over"; Remove-Item -Recurse -Force $root }
 }
 New-Item -ItemType Directory -Force $root, "$root\app", "$root\models", "$root\data", "$root\tools" | Out-Null
