@@ -43,7 +43,7 @@ FFMPEG = str(ROOT / "tools" / "ffmpeg.exe")
 # Same formats as the server (app/splitarr.py).
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
 # Job ids become folder names and titles become file names, so both are checked here again.
-JOB_ID = re.compile(r"^[a-f0-9]{12}$")
+JOB_ID = re.compile(r"^[a-f0-9]{12}\Z")
 BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 H = {"X-Worker-Token": TOKEN, "X-Worker-Device": socket.gethostname()}
 

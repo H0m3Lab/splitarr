@@ -42,7 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # --- Settings: read from the environment once, at start. README has the table.
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("SPLITARR_DATA", "/data"))
 JOBS = DATA / "jobs"
@@ -54,6 +54,8 @@ WORKER_NAME = os.environ.get("SPLITARR_WORKER_NAME", "the GPU PC")
 MAX_MINUTES = int(os.environ.get("SPLITARR_MAX_MINUTES", "30"))
 MAX_UPLOAD_MB = int(os.environ.get("SPLITARR_MAX_UPLOAD_MB", "300"))
 LEASE_SECONDS = int(os.environ.get("SPLITARR_LEASE_SECONDS", "2700"))
+# How often a song is handed out again after the worker went silent; then it fails instead of going round for ever.
+MAX_ATTEMPTS = int(os.environ.get("SPLITARR_MAX_ATTEMPTS", "3"))
 KEEP_DAYS = int(os.environ.get("SPLITARR_KEEP_DAYS", "365"))  # history records only; no audio is kept
 FFMPEG = os.environ.get("SPLITARR_FFMPEG", "ffmpeg")
 # Formats ffmpeg may open (demuxer names). Playlist formats (hls, concat...) would read other files on this server.
@@ -72,7 +74,8 @@ TRUSTED_PROXIES_RAW = os.environ.get("SPLITARR_TRUSTED_PROXIES", "")
 # Output format -> ffmpeg options. The keys are also the only formats a job may ask for. worker.py has its own copy.
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"]}
 # Job ids are made here (12 hex digits) and used as folder names, so anything else is refused.
-JOB_ID = re.compile(r"^[a-f0-9]{12}$")
+# \Z, not $: $ also accepts a line break at the end. Proven: tests/test_security.py "job id with a line break".
+JOB_ID = re.compile(r"^[a-f0-9]{12}\Z")
 # Bracketed video noise cut from titles, such as "(Official Video)" or "[Lyrics]".
 NOISE = re.compile(r"\s*[\(\[][^\)\]]*\b(official|lyrics?|lyric video|audio|video|visuali[sz]er|hd|4k|mv)\b[^\)\]]*[\)\]]", re.I)
 
@@ -154,13 +157,31 @@ def new_job(kind: str, source: str, fmt: str, title: str, source_file: Path | No
 
 
 # End a job as failed: remove its audio, keep the record so the page can show why.
+def fail_locked(job: dict, msg: str) -> None:
+    """The caller holds the lock, so a check right before it still holds."""
+    clear_audio(job["id"])
+    job.update(status="failed", stage="Failed", error=msg[:500], finished=time.time(), lease=None)
+    save(job)
+
+
+# The same for callers that do not hold the lock.
 def fail(jid: str, msg: str) -> None:
+    with lock:
+        job = jobs.get(jid)
+        if job:
+            fail_locked(job, msg)
+
+
+# Everything in the job's folder except its record.
+def clear_audio(jid: str) -> None:
     d = job_dir(jid)
     if d.exists():
         for f in d.iterdir():
-            if f.name != "job.json":
-                f.unlink(missing_ok=True)
-    update(jid, status="failed", stage="Failed", error=msg[:500], finished=time.time(), lease=None)
+            if f.name not in ("job.json", "job.tmp"):
+                try:
+                    f.unlink(missing_ok=True)
+                except OSError as e:   # the song is finished all the same
+                    print(f"{jid}: could not remove {f.name}: {e}", flush=True)
 
 
 # ---------- prep: download + decode ----------
@@ -300,7 +321,7 @@ def housekeeping_loop() -> None:
             print(f"housekeeping: {e}", flush=True)
 
 
-# Every minute: take a song back from a worker whose lease ran out, and drop history older than KEEP_DAYS.
+# Every minute: take a song back from a worker whose lease ran out (failed after MAX_ATTEMPTS), and drop history older than KEEP_DAYS.
 # Only the server's own record goes, never the files the worker saved.
 def housekeeping() -> None:
     now = time.time()
@@ -308,7 +329,14 @@ def housekeeping() -> None:
         items = list(jobs.values())
     for j in items:
         if j["status"] == "splitting" and j.get("lease") and j["lease"] < now:
-            update(j["id"], status="ready", stage=f"Waiting for {WORKER_NAME} (it stopped answering)", lease=None)
+            with lock:   # look again: a sign of life may have renewed the lease meanwhile, or the result came in
+                if j["status"] == "splitting" and j.get("lease") and j["lease"] < time.time():
+                    if int(j.get("attempt") or 0) >= MAX_ATTEMPTS:
+                        fail_locked(j, f"{WORKER_NAME} stopped answering {MAX_ATTEMPTS} times while working on this song. If it was only offline, the files may be saved already. "
+                                       + ("Use Run again in History to try once more." if j["kind"] == "url" else "Upload the file to try once more."))
+                    else:
+                        j.update(status="ready", stage=f"Waiting for {WORKER_NAME} (it stopped answering)", lease=None)
+                        save(j)
         if j["status"] in ("done", "failed") and j.get("finished") and now - j["finished"] > KEEP_DAYS * 86400:
             with lock:
                 jobs.pop(j["id"], None)
@@ -498,16 +526,27 @@ app = FastAPI(title="Splitarr", version=VERSION, docs_url=None, redoc_url=None, 
 
 # Host header -> may the page answer under this name? The port is dropped; [::1]:8790 style IPv6 is understood.
 # Stops DNS rebinding. Proven: tests/test_security.py "GET under evil host -> 421".
+HOST_V6 = re.compile(r"\[([0-9a-f:.]+)\](?::\d{1,5})?\Z")
+HOST_NAME = re.compile(r"([a-z0-9._-]+)(?::\d{1,5})?\Z")
+
+
 def host_ok(host_header: str) -> bool:
     host = host_header.strip().lower()
-    if host.startswith("["):
-        host = host[1:host.find("]")] if "]" in host else host
-    else:
-        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-    if host in ("localhost",) or host in ALLOWED_HOSTS:
+    m = HOST_V6.match(host)
+    if m:
+        try:
+            ipaddress.IPv6Address(m.group(1))
+            return True
+        except ValueError:
+            return False
+    m = HOST_NAME.match(host)
+    if not m:
+        return False
+    name = m.group(1)
+    if name == "localhost" or name in ALLOWED_HOSTS:
         return True
     try:
-        ipaddress.ip_address(host)
+        ipaddress.IPv4Address(name)
         return True
     except ValueError:
         return False
@@ -775,14 +814,14 @@ def delete_job(jid: str):
 def claimed(jid: str, attempt: int) -> dict:
     """The job, if this worker still holds it: same attempt and still splitting (fences late answers
     from a claim that was handed out again since; a run-out lease alone does not end it). Every claim-scoped route requires the attempt number, so
-    a late answer can't skip the fence by leaving it out."""
+    a late answer can't skip the fence by leaving it out. The caller holds the lock and makes its change before letting go,
+    so the lease can't run out or the job finish in between."""
     job = get_job(jid)
-    with lock:
-        # The server restarted, or the lease ran out moments ago, and nobody else took the song: it is still this worker's.
-        # Without this the work would be thrown away and done again. Proven: "restart: the same worker goes on".
-        if job["status"] == "ready" and attempt > 0 and attempt == job.get("attempt"):
-            job.update(status="splitting", lease=time.time() + LEASE_SECONDS)
-            save(job)
+    # The server restarted, or the lease ran out moments ago, and nobody else took the song: it is still this worker's.
+    # Without this the work would be thrown away and done again. Proven: "restart: the same worker goes on".
+    if job["status"] == "ready" and attempt > 0 and attempt == job.get("attempt"):
+        job.update(status="splitting", lease=time.time() + LEASE_SECONDS)
+        save(job)
     if job["status"] != "splitting" or attempt != job.get("attempt"):
         raise HTTPException(409, "Job is no longer assigned.")
     return job
@@ -820,9 +859,11 @@ def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), at
                     x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
     worker_seen["at"] = time.time()
-    job = claimed(jid, attempt)
-    update(jid, stage=stage[:120], device=device if device in ("gpu", "cpu") else job.get("device"),
-           lease=time.time() + LEASE_SECONDS)
+    with lock:
+        job = claimed(jid, attempt)
+        job.update(stage=stage[:120], device=device if device in ("gpu", "cpu") else job.get("device"),
+                   lease=time.time() + LEASE_SECONDS)
+        save(job)
     return {"ok": True}
 
 
@@ -830,7 +871,8 @@ def worker_progress(jid: str, stage: str = Form(...), device: str = Form(""), at
 @app.get("/api/worker/jobs/{jid}/input")
 def worker_input(jid: str, attempt: int, x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
-    claimed(jid, attempt)
+    with lock:
+        claimed(jid, attempt)
     return FileResponse(job_dir(jid) / "input.wav", filename="input.wav")
 
 
@@ -840,13 +882,13 @@ def worker_result(jid: str, saved_vocals: str = Form(""), saved_instrumental: st
     """The worker saved both files into its synced MyDrive folder; only the paths come back."""
     worker_auth(x_worker_token)
     worker_seen["at"] = time.time()
-    job = claimed(jid, attempt)
-    for f in job_dir(jid).iterdir():
-        if f.name != "job.json":
-            f.unlink(missing_ok=True)
     saved = {k: v for k, v in (("vocals", saved_vocals), ("instrumental", saved_instrumental)) if v}
-    update(jid, status="done", stage="Saved to MyDrive" if saved else "Done", saved=saved,
-           device=device if device in ("gpu", "cpu") else job.get("device"), lease=None, finished=time.time())
+    with lock:   # checked and finished in one step
+        job = claimed(jid, attempt)
+        job.update(status="done", stage="Saved to MyDrive" if saved else "Done", saved=saved,
+                   device=device if device in ("gpu", "cpu") else job.get("device"), lease=None, finished=time.time())
+        save(job)
+        clear_audio(jid)   # only after "done" is on disk: a crash in between must not lose the input of an unfinished song
     return {"ok": True}
 
 
@@ -855,8 +897,8 @@ def worker_result(jid: str, saved_vocals: str = Form(""), saved_instrumental: st
 def worker_fail(jid: str, error: str = Form(...), attempt: int = Form(...),
                 x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
-    claimed(jid, attempt)
-    fail(jid, f"Splitting failed on {WORKER_NAME}: {error}")
+    with lock:
+        fail_locked(claimed(jid, attempt), f"Splitting failed on {WORKER_NAME}: {error}")
     return {"ok": True}
 
 

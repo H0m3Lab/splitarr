@@ -6,9 +6,7 @@ param([string]$User = $env:USERNAME)
 $ErrorActionPreference = 'Stop'
 $account = "$env:COMPUTERNAME\$User"
 if (-not (Test-Path 'C:\Splitarr\worker.env')) { throw 'Create C:\Splitarr\worker.env first (SPLITARR_URL + SPLITARR_WORKER_TOKEN).' }
-# the token file: only this account, SYSTEM and Administrators (by SID: Windows translates the names) may read it
-icacls 'C:\Splitarr\worker.env' /inheritance:r /grant:r "${account}:F" '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
-# the worker account may write only where the worker writes (work\, models\, worker.log)
+# the token file (worker account: read only) and the folder (worker account writes only work\, models\, worker.log)
 & (Join-Path $PSScriptRoot 'lock-folder.ps1') -Root 'C:\Splitarr' -Account $account
 # --- The boot task: no time limit, up to 3 restarts a minute apart, and no admin rights for the worker.
 # S4U = it runs without anyone signed in and without a stored password.

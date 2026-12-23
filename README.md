@@ -41,7 +41,7 @@ name listed in `SPLITARR_ALLOWED_HOSTS`. Open it right away: the first visitor c
 
 ### GPU worker (Windows, as admin)
 
-Needs an NVIDIA card with a current driver, Python 3.12 for all users (`C:\Program Files\Python312`) and the
+Run the scripts in Windows PowerShell (not PowerShell 7). Needs an NVIDIA card with a current driver, Python 3.12 for all users (`C:\Program Files\Python312`) and the
 Microsoft Visual C++ Redistributable (x64).
 
 1. `deploy\setup-env.ps1`: locks `C:\Splitarr` (only Administrators + SYSTEM may change it, see
@@ -49,15 +49,18 @@ Microsoft Visual C++ Redistributable (x64).
    `worker-constraints.txt` next to it. Every package and download has a fixed version.
 2. Copy `worker\` to `C:\Splitarr\worker`, and `deploy\serve-worker.cmd` + `deploy\restart.ps1` to `C:\Splitarr\`.
 3. Copy `deploy\worker.env.example` to `C:\Splitarr\worker.env`: server URL, the same token, and optionally
-   `SPLITARR_SAVE_DIR` (default `C:\MyDrive\Songs`).
-4. `deploy\install-task.ps1 [-User <account>]`: boot task "Splitarr Worker", and locks `worker.env` to that
-   account, SYSTEM and Administrators. The account may write only to `work\`, `models\` and `worker.log`.
+   `SPLITARR_SAVE_DIR` (default `C:\MyDrive\Songs`). Save it as plain text without a BOM; only `SPLITARR_` lines count.
+4. `deploy\install-task.ps1 [-User <account>]`: boot task "Splitarr Worker", and locks `worker.env`: that
+   account may read it, only SYSTEM and Administrators may change it. The account may write only to `work\`, `models\` and `worker.log`.
 
 Already installed before 0.3.1? Run `powershell -ExecutionPolicy Bypass -File deploy\lock-folder.ps1 -Account <PC>\<user>`
 once as admin. On a PC that other people (or services) use, also delete `C:\Splitarr\venv` and `tools` and run
 `setup-env.ps1` again: until now anyone signed in could change them.
 
-Update the worker: copy the new files, then run `C:\Splitarr\restart.ps1` (it stops only Splitarr's own
+If setup finds a `C:\Splitarr` it does not trust, it moves it to `C:\Splitarr.untrusted-<date>` and starts over; `worker.env` can be
+copied back from there.
+
+Update the worker: copy the new files (step 2), run `deploy\lock-folder.ps1` as admin, then `C:\Splitarr\restart.ps1` (it stops only Splitarr's own
 Python processes). The model downloads itself on the first song.
 
 ## Settings
@@ -73,6 +76,7 @@ Python processes). The model downloads itself on the first song.
 | SPLITARR_MAX_ACTIVE | 25 | SPLITARR_SPLIT_TIMEOUT | 10800 |
 | SPLITARR_FFMPEG_TIMEOUT | 900 | SPLITARR_KEEP_FAILED_DAYS | 7 (0 = for ever) |
 | SPLITARR_LEASE_SECONDS | 2700 | | |
+| SPLITARR_MAX_ATTEMPTS | 3 | | |
 | SPLITARR_KEEP_DAYS | 365 | | |
 | SPLITARR_TRUSTED_PROXIES | (none) | | |
 

@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-23
+
+### Security
+- Worker setup on the GPU PC: Python and pip ran as administrator with the settings of the signed-in user, who could use them to
+  run code as administrator. They run isolated now, and proxy, certificate and temp settings are cleared first.
+- `worker.env` is read-only for the worker account and can only hold `SPLITARR_` settings.
+- The setup no longer follows links when it locks `C:\Splitarr`. A folder it did not make is moved aside instead of deleted.
+- Stricter checks of the host name and of job ids.
+
+**Existing worker PCs:** copy `deploy\serve-worker.cmd` to `C:\Splitarr\` and run `deploy\lock-folder.ps1` and then `deploy\restart.ps1` in
+Windows PowerShell as administrator. Changing `worker.env` needs an administrator from now on.
+Other settings in it (such as `CUDA_VISIBLE_DEVICES`) no longer count: set those for the whole PC.
+
+### Fixed
+- A song whose worker keeps going silent fails after `SPLITARR_MAX_ATTEMPTS` (3) tries instead of going round for ever.
+- A result that arrives just as the worker's time runs out is no longer thrown away.
+
 ## [0.4.6] - 2026-12-22
 
 ### Fixed

@@ -86,9 +86,17 @@ check("worker request over 64 KB -> 413 before the body is read",
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "deploy")
 lock_ps = open(os.path.join(here, "lock-folder.ps1"), encoding="utf-8").read()
 setup_ps = open(os.path.join(here, "setup-env.ps1"), encoding="utf-8").read()
-check("installer takes ownership of the folder", "takeown /A /R" in lock_ps and "SetOwner(" in lock_ps)
-check("installer starts over in a folder it did not lock", "AreAccessRulesProtected" in setup_ps
-      and setup_ps.index("Remove-Item -Recurse -Force $root") < setup_ps.index("venv\\Scripts\\python.exe"))
+check("installer takes ownership of the folder and never follows links", "SetOwner($admins)" in lock_ps and "takeown /" not in lock_ps
+      and lock_ps.count("ReparsePoint") >= 3)
+check("installer moves a folder it did not lock aside, never deletes it", "AreAccessRulesProtected" in setup_ps
+      and "Remove-Item -Recurse -Force $root" not in setup_ps
+      and setup_ps.index("Rename-Item -LiteralPath $root") < setup_ps.index("venv\\Scripts\\python.exe"))
+_py = [x for x in setup_ps.splitlines() if "& $py" in x or "python.exe' " in x]
+check("the elevated setup runs every python isolated and clears the user's own settings", len(_py) == 3 and all(" -I " in x for x in _py)
+      and "pip --isolated" in setup_ps and "'PYTHON*'" in setup_ps and "HTTPS_PROXY" in setup_ps)
+_cmd = open(os.path.join(here, "serve-worker.cmd"), encoding="utf-8").read()
+check("worker.env can only set SPLITARR_ settings, and the worker account can only read it", 'findstr /r /b /c:"SPLITARR_' in _cmd
+      and "python.exe -E -s " in _cmd and "$Account, 'Read', 'Allow'" in lock_ps)
 task_ps = open(os.path.join(here, "install-task.ps1"), encoding="utf-8").read()
 check("installer knows Administrators and SYSTEM by SID, never by a translated name", "S-1-5-32-544" in setup_ps
       and "BUILTIN" not in setup_ps and "'Administrators:F'" not in task_ps and "'SYSTEM:F'" not in task_ps)
@@ -177,5 +185,33 @@ else:
 _r = __import__("subprocess").run([sys.executable, "-c", "import splitarr"], cwd=os.path.dirname(s.__file__), capture_output=True, text=True,
                                   env={**os.environ, "SPLITARR_DATA": str(s.DATA)})
 check("leftovers of a cut-off upload are removed at start", _r.returncode == 0 and not (s.DATA / "tmp" / "left").exists() and not list(s.JOBS.glob(".upload-*")))
+
+# ---- 0.4.7: findings shared with Scribe-YT
+check("job id with a line break is refused", not s.JOB_ID.match("a" * 12 + "\n") and s.JOB_ID.match("a" * 12))
+for _h, _want in (("localhost", True), ("localhost:8790", True), ("[::1]:8790", True), ("192.0.2.9:80", True), ("split.example.org", True),
+                  ("[::1", False), ("[::1]evil.example", False), ("localhost:evil", False), ("localhost:80:80", False), ("", False),
+                  ("split.example.org\n", True), ("evil.example", False)):
+    check(f"host {_h!r} -> {_want}", s.host_ok(_h) == _want)
+_k = s.new_job("url", "https://youtu.be/x", "mp3", "t")["id"]
+(s.job_dir(_k) / "input.wav").write_bytes(b"x")
+for _n in range(1, s.MAX_ATTEMPTS + 1):
+    s.update(_k, status="splitting", attempt=_n, lease=1.0)      # the worker went silent long ago
+    s.housekeeping()
+    check(f"silent worker, attempt {_n}", s.jobs[_k]["status"] == ("ready" if _n < s.MAX_ATTEMPTS else "failed"))
+check("the failed song's audio is gone, its record stays", sorted(x.name for x in s.job_dir(_k).iterdir()) == ["job.json"])
+_m = s.new_job("url", "https://youtu.be/x", "mp3", "t")["id"]
+s.update(_m, status="splitting", attempt=1, lease=1.0)
+_real = s.lock
+class _Late:       # the result arrives between housekeeping's first look and its lock
+    n = 0
+    def __enter__(self):
+        _Late.n += 1
+        if _Late.n == 2:
+            s.jobs[_m].update(status="done", lease=None)
+        return _real.__enter__()
+    def __exit__(self, *a):
+        return _real.__exit__(*a)
+s.lock = _Late(); s.housekeeping(); s.lock = _real
+check("housekeeping never takes back a finished song", s.jobs[_m]["status"] == "done")
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
